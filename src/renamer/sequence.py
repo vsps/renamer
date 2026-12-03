@@ -22,7 +22,7 @@ class Sequence:
 def _signature(tokens: list[Token]) -> tuple:
     """Shape key used to bucket candidate files together: kind pattern
     plus literal text for non-number tokens (numbers are wildcarded)."""
-    return tuple((t.kind, None if t.kind == "num" else t.text) for t in tokens)
+    return tuple((t.kind, None if t.kind == "number" else t.text) for t in tokens)
 
 
 def detect_sequences(filenames: list[str]) -> list[Sequence]:
@@ -34,7 +34,7 @@ def detect_sequences(filenames: list[str]) -> list[Sequence]:
 
     sequences: list[Sequence] = []
     for sig, items in buckets.items():
-        num_indices = [i for i, (kind, _) in enumerate(sig) if kind == "num"]
+        num_indices = [i for i, (kind, _) in enumerate(sig) if kind == "number"]
         if len(items) == 1 or not num_indices:
             for name, _ in items:
                 sequences.append(Sequence(members=[name], seq_token_index=None))

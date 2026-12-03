@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStatusBar,
     QVBoxLayout,
@@ -73,10 +74,17 @@ class RenamerWindow(QWidget):
         right_l.setContentsMargins(0, 0, 0, 0)
         right_l.setSpacing(6)
 
-        right_l.addWidget(self._section_label("Sample  (click a chip to delete it, drag edges to resize/pad)"))
+        right_l.addWidget(self._section_label("Sample  (click a chip to delete it, drag edges to resize/pad, shift+drag to insert)"))
         self.token_bar = TokenBar()
         self.token_bar.changed.connect(self.on_token_bar_changed)
-        right_l.addWidget(self.token_bar)
+        token_scroll = QScrollArea()
+        token_scroll.setWidget(self.token_bar)
+        token_scroll.setWidgetResizable(False)
+        token_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        token_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        token_scroll.setFixedHeight(self.token_bar.minimumHeight() + 14)
+        token_scroll.setFrameShape(QScrollArea.NoFrame)
+        right_l.addWidget(token_scroll)
 
         right_l.addWidget(self._section_label("Output order  (drag chips to reorder)"))
         self.output_list = QListWidget()
@@ -196,6 +204,7 @@ class RenamerWindow(QWidget):
     # -- token bar / output list sync -------------------------------------------------
 
     def on_token_bar_changed(self):
+        self.token_bar.refresh()
         self.rebuild_output_list()
         self.update_preview()
 

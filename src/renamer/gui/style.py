@@ -8,15 +8,22 @@ COLORS = {
     "muted": "#8a8780",
     "accent": "#2f6fed",
     "accent_text": "#ffffff",
-    "token_text": "#e7e4de",
-    "token_text_border": "#c9c6bf",
-    "token_sep": "#cfd6e4",
-    "token_sep_border": "#aeb9d2",
-    "token_num": "#2f6fed",
-    "token_num_border": "#2558c4",
     "token_deleted": "#eeeeee",
     "danger": "#d64545",
 }
+
+# Flat rainbow cycle for the sample-filename tag bar, matching the
+# reference tag UI: every chip gets a different flat pastel fill,
+# cycling by position (not by kind) with black text, no borders.
+TAG_PALETTE = [
+    "#F2A49E",  # coral
+    "#DCE98E",  # yellow-green
+    "#8FC3F2",  # blue
+    "#8CEBD8",  # teal/cyan
+    "#C79CEC",  # purple
+    "#F29FD0",  # pink
+]
+TAG_TEXT_COLOR = "#1c1c1a"
 
 STYLESHEET = f"""
 * {{

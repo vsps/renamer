@@ -42,16 +42,22 @@ print("sample:", win.sample_name)
 print("preview:", win.preview_label.text())
 print("targets:", win.target_count_label.text())
 
-# delete the "_final" + its separator chip, then stretch the number pad
+# delete the "final." chip entirely, then stretch the number pad
 es = win.sample_state
-final_idx = [i for i, t in enumerate(es.tokens) if es.text_of(i) == "final"][0]
+final_idx = [i for i in range(len(es.tokens)) if es.text_of(i) == "final."][0]
 es.toggle_deleted(final_idx)
-es.toggle_deleted(final_idx - 1)
-num_idx = [i for i, t in enumerate(es.tokens) if t.kind == "num"][0]
+num_idx = [i for i in range(len(es.tokens)) if es.kind_of(i) == "number"][0]
 es.set_pad_width(num_idx, 5)
 win.on_token_bar_changed()
 app.processEvents()
-print("after edits preview:", win.preview_label.text())
+print("after delete+pad preview:", win.preview_label.text())
+
+# shift+drag equivalent: insert a literal token and grow it
+pos = es.insert_synthetic(1)
+es.resize_synthetic(pos, 3)
+win.on_token_bar_changed()
+app.processEvents()
+print("after insert preview:", win.preview_label.text())
 
 pix = win.grab()
 out = Path(os.environ.get("TMPDIR", tempfile.gettempdir())) / "renamer_screenshot.png"
