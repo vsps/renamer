@@ -76,6 +76,13 @@ def test_insert_synthetic_token_appears_in_place():
     assert es.render() == "shot_  010.png"
 
 
+def test_insert_synthetic_honours_display_slot():
+    es = EditState.from_name("shot_010.png")  # shot_ | 010. | png
+    es.reorder_output([2, 1, 0])
+    es.insert_synthetic(1, out_pos=1)  # drop it second in the display
+    assert es.output_order == [3, 1, 2, 0]
+
+
 def test_remove_token_at_undoes_insert():
     es = EditState.from_name("shot_010.png")
     es.insert_synthetic(1)
@@ -118,3 +125,105 @@ def test_replay_rejects_different_non_number_text_length():
     es = EditState.from_name("shot_010_final.png")
     with pytest.raises(StructureMismatch):
         es.replay_on("shot_011_fin.png")
+
+
+def test_set_text_overrides_an_original_chip_for_every_sibling():
+    es = EditState.from_name("shot_010_final.png")  # shot_ | 010_ | final. | png
+    es.set_text(0, "plate_")
+    assert es.render() == "plate_010_final.png"
+    assert es.replay_on("shot_011_final.png") == "plate_011_final.png"
+    es.set_text(0, "shot_")  # back to the natural text clears the override
+    assert es.tokens[0].override is None
+
+
+def test_set_text_empty_deletes_original_chip():
+    es = EditState.from_name("shot_010_final.png")
+    es.set_text(2, "")
+    assert es.tokens[2].deleted
+    assert es.render() == "shot_010_png"
+    es.set_text(2, "final.")
+    assert not es.tokens[2].deleted
+
+
+def test_set_text_on_inserted_chip_and_empty_removes_it():
+    es = EditState.from_name("shot_010.png")
+    pos = es.insert_synthetic(1)
+    es.set_text(pos, "v2_")
+    assert es.render() == "shot_v2_010.png"
+    assert es.replay_on("shot_011.png") == "shot_v2_011.png"
+    es.set_text(pos, "")
+    assert len(es.tokens) == 3 and es.render() == "shot_010.png"
+
+
+def test_resize_synthetic_keeps_typed_text():
+    es = EditState.from_name("shot_010.png")
+    pos = es.insert_synthetic(1)
+    es.set_text(pos, "ab")
+    es.resize_synthetic(pos, 4)
+    assert es.tokens[pos].extra == "ab  "
+    es.resize_synthetic(pos, 1)
+    assert es.tokens[pos].extra == "a"
+
+
+def test_parse_sequence_pattern():
+    from renamer.rename_logic import parse_sequence_pattern
+
+    assert parse_sequence_pattern("####") == (1, 4, "")
+    assert parse_sequence_pattern("1001:####") == (1001, 4, "")
+    assert parse_sequence_pattern("0:##") == (0, 2, "")
+    assert parse_sequence_pattern("1001:###.") == (1001, 3, ".")
+    for bad in ["", "#a#", "1001:", "a####", "10 01:##"]:
+        assert parse_sequence_pattern(bad) is None
+
+
+def test_hashes_in_an_empty_chip_make_a_zero_padded_counter():
+    es = EditState.from_name("shot_010.png")
+    pos = es.insert_synthetic(1)
+    es.set_text(pos, "####")
+    assert es.render() == "shot_0001010.png"
+    assert es.render(2) == "shot_0003010.png"
+
+
+def test_counter_with_start_number_numbers_each_file_in_the_batch():
+    es = EditState.from_name("shot_010.png")  # shot_ | 010. | png
+    pos = es.insert_synthetic(2)  # after the frame chip
+    es.set_text(pos, "1001:####")
+    assert es.edit_text(pos) == "1001:####"
+    assert es.replay_on("shot_011.png", 0) == "shot_011.1001png"
+    assert es.replay_on("shot_012.png", 1) == "shot_012.1002png"
+    assert es.replay_on("shot_013.png", 22) == "shot_013.1023png"
+
+
+def test_counter_replaces_an_original_chip_and_can_be_retyped():
+    es = EditState.from_name("shot_010_final.png")
+    es.set_text(0, "##")  # shot_ -> counter
+    assert es.render(4) == "05_010_final.png"  # keeps the chip's "_"
+    es.set_text(0, "shot_")
+    assert es.tokens[0].seq is None and es.render() == "shot_010_final.png"
+
+
+def test_resize_counter_changes_padding():
+    es = EditState.from_name("a_1.png")
+    pos = es.insert_synthetic(0)
+    es.set_text(pos, "##")
+    es.resize_synthetic(pos, 5)
+    assert es.render() == "00001a_1.png"
+
+
+def test_counter_typed_into_a_number_chip_keeps_its_delimiter():
+    es = EditState.from_name("cam_008.exr")  # cam_ | 008. | exr
+    es.set_text(1, "1001:###")
+    assert es.render(0) == "cam_1001.exr"
+    assert es.replay_on("cam_009.exr", 2) == "cam_1003.exr"
+    assert es.edit_text(1) == "1001:###."
+    es.set_text(1, "7:##_")  # an explicit delimiter wins
+    assert es.render(0) == "cam_07_exr"
+
+
+def test_display_text_shows_the_counter_start_not_the_current_file():
+    es = EditState.from_name("shot_010.png")
+    pos = es.insert_synthetic(0)
+    es.set_text(pos, "1001:####")
+    es.seq_index = 5
+    assert es.display_text(pos) == "1001"
+    assert es.piece_text(pos) == "1006"

@@ -1,4 +1,24 @@
 """Flat, no-bevel QSS theme for the renamer window."""
+from pathlib import Path
+
+FONT_PATH = Path(__file__).resolve().parents[3] / "assets" / "fonts" / "RobotoMono.ttf"
+MONO_FALLBACK = "Consolas"
+_mono_family: str | None = None
+
+
+def mono_family() -> str:
+    """Register the bundled Roboto Mono (once) and return its family
+    name, falling back to Consolas if the file can't be loaded. Needs
+    a QApplication to exist."""
+    global _mono_family
+    if _mono_family is None:
+        from PySide6.QtGui import QFontDatabase
+
+        fid = QFontDatabase.addApplicationFont(str(FONT_PATH))
+        families = QFontDatabase.applicationFontFamilies(fid) if fid != -1 else []
+        _mono_family = families[0] if families else MONO_FALLBACK
+    return _mono_family
+
 
 COLORS = {
     "bg": "#f4f3f1",
@@ -13,15 +33,15 @@ COLORS = {
 }
 
 # Flat rainbow cycle for the sample-filename tag bar, matching the
-# reference tag UI: every chip gets a different flat pastel fill,
+# reference tag UI: every chip gets a different flat fill,
 # cycling by position (not by kind) with black text, no borders.
 TAG_PALETTE = [
-    "#F2A49E",  # coral
-    "#DCE98E",  # yellow-green
-    "#8FC3F2",  # blue
-    "#8CEBD8",  # teal/cyan
-    "#C79CEC",  # purple
-    "#F29FD0",  # pink
+    "#FF8888",  # coral
+    "#E3FF88",  # lime
+    "#88C5FF",  # blue
+    "#88FFEB",  # aqua
+    "#C788FF",  # purple
+    "#FF88C2",  # pink
 ]
 TAG_TEXT_COLOR = "#1c1c1a"
 
@@ -97,11 +117,40 @@ QLabel#sectionLabel {{
     padding-top: 6px;
 }}
 
+QListWidget {{
+    font-family: "Roboto Mono", {MONO_FALLBACK}, monospace;
+}}
+
+QTableWidget {{
+    background: {COLORS['panel']};
+    border: 1px solid {COLORS['border']};
+    border-radius: 0px;
+    outline: none;
+    font-family: "Roboto Mono", {MONO_FALLBACK}, monospace;
+}}
+QTableWidget::item {{
+    padding: 4px 8px;
+    border: none;
+}}
+QTableWidget::item:selected {{
+    background: {COLORS['accent']};
+    color: {COLORS['accent_text']};
+}}
+QHeaderView::section {{
+    background: {COLORS['bg']};
+    border: none;
+    border-bottom: 1px solid {COLORS['border']};
+    padding: 6px 8px;
+    color: {COLORS['muted']};
+    font-weight: 600;
+    text-align: left;
+}}
+
 QLabel#preview {{
     background: {COLORS['panel']};
     border: 1px solid {COLORS['border']};
     padding: 10px 12px;
-    font-family: Consolas, monospace;
+    font-family: "Roboto Mono", Consolas, monospace;
     font-size: 14px;
 }}
 
