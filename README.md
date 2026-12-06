@@ -75,6 +75,23 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## Downloads
+
+Prebuilt Windows and macOS (Apple Silicon) builds are on the
+[Releases page](https://github.com/vsps/renamer/releases). They're
+unsigned: on Windows click **More info -> Run anyway** in SmartScreen; on
+macOS right-click the app and choose **Open** the first time (or run
+`xattr -dr com.apple.quarantine Renamer.app`).
+
+To publish a release, push a version tag; GitHub Actions
+(`.github/workflows/release.yml`) runs the tests, builds both
+executables with PyInstaller and attaches them to the release:
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ## Tests
 
 ```

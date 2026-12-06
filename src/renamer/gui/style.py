@@ -2,9 +2,13 @@
 everywhere, chip-like rounded buttons/inputs with light 1px outlines,
 Roboto Light UI text (labels upper-cased in code; QSS can't do
 text-transform), Roboto Mono for filenames and chips."""
+import sys
 from pathlib import Path
 
-FONT_DIR = Path(__file__).resolve().parents[3] / "assets" / "fonts"
+# Frozen builds (PyInstaller) unpack bundled data under sys._MEIPASS;
+# from source, assets/ sits at the repo root.
+_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
+FONT_DIR = _ROOT / "assets" / "fonts"
 FONT_PATH = FONT_DIR / "RobotoMono.ttf"
 UI_FONT_PATH = FONT_DIR / "Roboto-Light.ttf"
 MONO_FALLBACK = "Consolas"
