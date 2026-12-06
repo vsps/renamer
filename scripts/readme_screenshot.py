@@ -12,12 +12,10 @@ os.environ.pop("QT_QPA_PLATFORM", None)
 from PySide6.QtWidgets import QApplication
 
 from renamer.gui.main_window import RenamerWindow
-from renamer.gui.style import STYLESHEET, mono_family
+from renamer.gui.style import apply_theme
 
 app = QApplication(sys.argv)
-mono_family()
-app.setStyle("Fusion")
-app.setStyleSheet(STYLESHEET)
+apply_theme(app)  # fonts, Fusion, dark palette, QSS
 
 win = RenamerWindow(restore_last=False)
 win.resize(1100, 820)
@@ -33,8 +31,8 @@ win.select_sample("elula_v6_052.0003.cryptomatte.exr")
 app.processEvents()
 
 es = win.sample_state
-final_idx = [i for i in range(len(es.tokens)) if es.text_of(i) == "cryptomatte."][0]
-es.toggle_deleted(final_idx)  # show the delete/strikethrough affordance
+crypto = next(h for h in es.chips() if es.display_text(h) == "cryptomatte")
+es.toggle_deleted(crypto)  # show delete + the delimiter it takes with it
 win.on_token_bar_changed()
 app.processEvents()
 

@@ -1,9 +1,16 @@
-"""Flat, no-bevel QSS theme for the renamer window."""
+"""Flat, no-bevel dark theme for the renamer window: one dark grey
+everywhere, chip-like rounded buttons/inputs with light 1px outlines,
+Roboto Light UI text (labels upper-cased in code; QSS can't do
+text-transform), Roboto Mono for filenames and chips."""
 from pathlib import Path
 
-FONT_PATH = Path(__file__).resolve().parents[3] / "assets" / "fonts" / "RobotoMono.ttf"
+FONT_DIR = Path(__file__).resolve().parents[3] / "assets" / "fonts"
+FONT_PATH = FONT_DIR / "RobotoMono.ttf"
+UI_FONT_PATH = FONT_DIR / "Roboto-Light.ttf"
 MONO_FALLBACK = "Consolas"
+UI_FALLBACK = "Segoe UI"
 _mono_family: str | None = None
+_ui_family: str | None = None
 
 
 def mono_family() -> str:
@@ -20,16 +27,42 @@ def mono_family() -> str:
     return _mono_family
 
 
+def ui_family() -> str:
+    """Register the bundled Roboto Light (once) and return its family
+    ("Roboto"), falling back to Segoe UI. Needs a QApplication."""
+    global _ui_family
+    if _ui_family is None:
+        from PySide6.QtGui import QFontDatabase
+
+        fid = QFontDatabase.addApplicationFont(str(UI_FONT_PATH))
+        families = QFontDatabase.applicationFontFamilies(fid) if fid != -1 else []
+        _ui_family = families[0] if families else UI_FALLBACK
+    return _ui_family
+
+
 COLORS = {
-    "bg": "#f4f3f1",
-    "panel": "#ffffff",
-    "border": "#d8d6d2",
-    "text": "#2b2a28",
-    "muted": "#8a8780",
-    "accent": "#2f6fed",
-    "accent_text": "#ffffff",
-    "token_deleted": "#eeeeee",
-    "danger": "#d64545",
+    "bg": "#2d2d2d",  # the one background grey
+    "row_alt": "#343434",  # alternating table rows
+    "panel": "#2d2d2d",
+    "slot": "#404040",  # drag placeholder in the chip bar
+    "outline": "#a3a3a3",  # 1px outlines on buttons / inputs
+    "outline_hover": "#e8e8e8",
+    "border": "#474747",  # quiet dividers
+    "selected": "#4a4a4a",
+    "text": "#e2e2e2",
+    "muted": "#8e8e8e",
+    "disabled": "#5e5e5e",
+    "accent": "#88C5FF",  # primary button: a blue chip
+    "accent_text": "#1c1c1a",
+    "check": "#E3FF88",  # ticked boxes: a lime chip
+    "token_deleted": "#555555",
+    "sep_chip": "#e3e1dc",
+    "sep_text": "#5b5954",
+    "sep_deleted": "#555555",
+    "caret": "#f2f2f2",
+    "danger": "#ff7b7b",
+    "danger_bg": "#7a1f1f",  # dark red button (RESET)
+    "danger_hover": "#962828",
 }
 
 # Flat rainbow cycle for the sample-filename tag bar, matching the
@@ -44,119 +77,152 @@ TAG_PALETTE = [
     "#FF88C2",  # pink
 ]
 TAG_TEXT_COLOR = "#1c1c1a"
+RADIUS = 6  # chips, buttons, inputs
+
+_UI = f'"Roboto", "{UI_FALLBACK}", sans-serif'
+_MONO = f'"Roboto Mono", {MONO_FALLBACK}, monospace'
 
 STYLESHEET = f"""
 * {{
-    font-family: "Segoe UI", sans-serif;
+    font-family: {_UI};
+    font-weight: 300;
     font-size: 13px;
     color: {COLORS['text']};
 }}
 
-QWidget {{
-    background: {COLORS['bg']};
-}}
-
-QMainWindow, QDialog {{
+QWidget, QMainWindow, QDialog, QScrollArea, QAbstractScrollArea > QWidget {{
     background: {COLORS['bg']};
 }}
 
 QPushButton {{
-    background: {COLORS['panel']};
-    border: 1px solid {COLORS['border']};
-    border-radius: 0px;
-    padding: 6px 14px;
+    background: {COLORS['bg']};
+    border: 1px solid {COLORS['outline']};
+    border-radius: {RADIUS}px;
+    padding: 7px 18px;
+    letter-spacing: 1px;
 }}
 QPushButton:hover {{
-    border-color: {COLORS['accent']};
+    border-color: {COLORS['outline_hover']};
+    color: #ffffff;
 }}
 QPushButton:pressed {{
-    background: {COLORS['border']};
+    background: {COLORS['selected']};
 }}
 QPushButton#primary {{
     background: {COLORS['accent']};
     color: {COLORS['accent_text']};
     border: 1px solid {COLORS['accent']};
-    font-weight: 600;
 }}
 QPushButton#primary:hover {{
-    background: #2a62d1;
+    border-color: #ffffff;
 }}
-QPushButton:disabled {{
-    color: {COLORS['muted']};
-    border-color: {COLORS['border']};
-    background: {COLORS['panel']};
+QPushButton#danger {{
+    background: {COLORS['danger_bg']};
+    color: #ffffff;
+    border: 1px solid {COLORS['danger_bg']};
+}}
+QPushButton#danger:hover {{
+    background: {COLORS['danger_hover']};
+    border-color: {COLORS['danger_hover']};
+}}
+QPushButton:disabled, QPushButton#primary:disabled, QPushButton#danger:disabled {{
+    background: {COLORS['bg']};
+    color: {COLORS['disabled']};
+    border-color: {COLORS['disabled']};
 }}
 
 QLineEdit {{
-    background: {COLORS['panel']};
-    border: 1px solid {COLORS['border']};
-    border-radius: 0px;
-    padding: 5px 8px;
+    background: {COLORS['bg']};
+    border: 1px solid {COLORS['outline']};
+    border-radius: {RADIUS}px;
+    padding: 6px 10px;
+    selection-background-color: {COLORS['accent']};
+    selection-color: {COLORS['accent_text']};
 }}
-
-QListWidget {{
-    background: {COLORS['panel']};
-    border: 1px solid {COLORS['border']};
-    border-radius: 0px;
-    outline: none;
-}}
-QListWidget::item {{
-    padding: 4px 6px;
-    border: none;
-}}
-QListWidget::item:selected {{
-    background: {COLORS['accent']};
-    color: {COLORS['accent_text']};
+QLineEdit:focus {{
+    border-color: {COLORS['outline_hover']};
 }}
 
 QLabel#sectionLabel {{
     color: {COLORS['muted']};
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    text-transform: uppercase;
-    padding-top: 6px;
+    font-size: 12px;
+    letter-spacing: 1.5px;
+    padding-top: 8px;
+}}
+
+QLabel#outputName {{
+    font-family: {_MONO};
+    font-weight: 400;
+    font-size: 20px;
+    color: #ffffff;
+    padding: 6px 0px 10px 0px;
 }}
 
 QListWidget {{
-    font-family: "Roboto Mono", {MONO_FALLBACK}, monospace;
+    background: {COLORS['bg']};
+    border: 1px solid {COLORS['border']};
+    border-radius: {RADIUS}px;
+    outline: none;
+    font-family: {_MONO};
+    font-weight: 400;
 }}
 
 QTableWidget {{
-    background: {COLORS['panel']};
-    border: 1px solid {COLORS['border']};
-    border-radius: 0px;
+    background: {COLORS['bg']};
+    alternate-background-color: {COLORS['row_alt']};
+    border: none;
     outline: none;
-    font-family: "Roboto Mono", {MONO_FALLBACK}, monospace;
+    font-family: {_MONO};
+    font-weight: 400;
 }}
 QTableWidget::item {{
     padding: 4px 8px;
     border: none;
 }}
 QTableWidget::item:selected {{
-    background: {COLORS['accent']};
-    color: {COLORS['accent_text']};
+    background: {COLORS['selected']};
+    color: #ffffff;
 }}
-QHeaderView::section {{
+QTableWidget::indicator, QCheckBox::indicator {{
+    width: 13px;
+    height: 13px;
+    border: 1px solid {COLORS['outline']};
+    border-radius: 3px;
+    background: {COLORS['bg']};
+}}
+QTableWidget::indicator:checked, QCheckBox::indicator:checked {{
+    background: {COLORS['check']};
+    border-color: {COLORS['check']};
+}}
+QHeaderView, QHeaderView::section {{
     background: {COLORS['bg']};
     border: none;
+}}
+QHeaderView::section {{
     border-bottom: 1px solid {COLORS['border']};
     padding: 6px 8px;
     color: {COLORS['muted']};
-    font-weight: 600;
-    text-align: left;
+    font-size: 12px;
+    letter-spacing: 1.5px;
 }}
-
-QLabel#preview {{
-    background: {COLORS['panel']};
-    border: 1px solid {COLORS['border']};
-    padding: 10px 12px;
-    font-family: "Roboto Mono", Consolas, monospace;
-    font-size: 14px;
+QTableCornerButton::section {{
+    background: {COLORS['bg']};
+    border: none;
 }}
 
 QStatusBar {{
     background: {COLORS['bg']};
     border-top: 1px solid {COLORS['border']};
+    color: {COLORS['muted']};
+    font-size: 12px;
+    letter-spacing: 1px;
+}}
+QToolTip {{
+    background: {COLORS['bg']};
+    color: {COLORS['text']};
+    border: 1px solid {COLORS['outline']};
+    border-radius: {RADIUS}px;
+    padding: 4px 8px;
 }}
 
 QScrollBar:vertical, QScrollBar:horizontal {{
@@ -166,11 +232,44 @@ QScrollBar:vertical, QScrollBar:horizontal {{
     height: 10px;
 }}
 QScrollBar::handle {{
-    background: {COLORS['border']};
-    border-radius: 0px;
+    background: {COLORS['selected']};
+    border-radius: 4px;
+    min-height: 20px;
+    min-width: 20px;
 }}
 QScrollBar::add-line, QScrollBar::sub-line {{
     height: 0px;
     width: 0px;
 }}
+QScrollBar::add-page, QScrollBar::sub-page {{
+    background: none;
+}}
 """
+
+
+def apply_theme(app) -> None:
+    """Fonts + Fusion + dark palette (for bits QSS can't reach, like
+    placeholder text and message boxes) + the stylesheet."""
+    from PySide6.QtGui import QColor, QPalette
+
+    mono_family()
+    ui_family()
+    app.setStyle("Fusion")
+    pal = QPalette()
+    for role, key in [
+        (QPalette.Window, "bg"),
+        (QPalette.Base, "bg"),
+        (QPalette.AlternateBase, "row_alt"),
+        (QPalette.Button, "bg"),
+        (QPalette.WindowText, "text"),
+        (QPalette.Text, "text"),
+        (QPalette.ButtonText, "text"),
+        (QPalette.ToolTipBase, "bg"),
+        (QPalette.ToolTipText, "text"),
+        (QPalette.Highlight, "selected"),
+        (QPalette.PlaceholderText, "muted"),
+    ]:
+        pal.setColor(role, QColor(COLORS[key]))
+    pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(pal)
+    app.setStyleSheet(STYLESHEET)

@@ -1,15 +1,14 @@
-"""Breaks a filename into chunks the way the reference tag-UI does:
-each chunk is a run of "content" characters followed by whatever
-delimiter characters immediately trail it (., -, _, space), so the
-delimiter stays glued to the end of the chunk it closes rather than
-becoming its own token. E.g. "elula_v6_052.0002.cryptomatte.exr" ->
-["elula_", "v6_", "052.", "0002.", "cryptomatte.", "exr"].
+"""Breaks a filename into chips.
 
-A chunk is "number" kind when its content (with the trailing
-delimiter stripped) is non-empty and entirely digits; otherwise it's
-"text". This is a derived property, not stored, because edited
-tokens (rename_logic.EditableToken) recompute it from whatever text
-they currently hold.
+Delimiters (. - _ space) get their own chips: a filename is split into
+alternating runs of delimiter characters and everything else, so
+"elula_v6_052.0003.exr" ->
+  elula | _ | v6 | _ | 052 | . | 0003 | . | exr
+
+Each chunk has a kind:
+  - "sep":    only delimiter characters
+  - "number": only ASCII digits
+  - "text":   anything else (mixed chunks like "v6" stay whole)
 """
 from __future__ import annotations
 
@@ -18,17 +17,20 @@ from dataclasses import dataclass
 DELIMS = set(". -_")
 
 
-def split_trailing_delims(s: str) -> tuple[str, str]:
-    """Split `s` into (core, trailing_delimiter_run)."""
-    i = len(s)
-    while i > 0 and s[i - 1] in DELIMS:
-        i -= 1
-    return s[:i], s[i:]
+def is_delims(text: str) -> bool:
+    return bool(text) and all(c in DELIMS for c in text)
+
+
+def is_number(text: str) -> bool:
+    return bool(text) and text.isascii() and text.isdigit()
 
 
 def kind_of_text(text: str) -> str:
-    core, _ = split_trailing_delims(text)
-    return "number" if core and core.isdigit() else "text"
+    if is_delims(text):
+        return "sep"
+    if is_number(text):
+        return "number"
+    return "text"
 
 
 @dataclass(frozen=True)
@@ -43,14 +45,6 @@ class Token:
         return self.end - self.start
 
     @property
-    def core(self) -> str:
-        return split_trailing_delims(self.text)[0]
-
-    @property
-    def suffix(self) -> str:
-        return split_trailing_delims(self.text)[1]
-
-    @property
     def kind(self) -> str:
         return kind_of_text(self.text)
 
@@ -58,24 +52,20 @@ class Token:
     def value(self) -> int:
         if self.kind != "number":
             raise ValueError("value only valid for number tokens")
-        return int(self.core)
+        return int(self.text)
 
 
 def auto_tokenize(name: str) -> list[Token]:
-    """Split `name` into chunks: a run of non-delimiter characters plus
-    whatever delimiter run immediately follows it."""
+    """Split `name` into alternating delimiter / non-delimiter runs."""
     tokens: list[Token] = []
     n = len(name)
     i = 0
-    idx = 0
     while i < n:
         start = i
-        while i < n and name[i] not in DELIMS:
+        delim = name[i] in DELIMS
+        while i < n and (name[i] in DELIMS) == delim:
             i += 1
-        while i < n and name[i] in DELIMS:
-            i += 1
-        tokens.append(Token(index=idx, start=start, end=i, text=name[start:i]))
-        idx += 1
+        tokens.append(Token(index=len(tokens), start=start, end=i, text=name[start:i]))
     return tokens
 
 

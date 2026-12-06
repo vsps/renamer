@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListView,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -62,13 +61,28 @@ class RenamerWindow(QWidget):
         self.path_edit = QLineEdit()
         self.path_edit.setReadOnly(True)
         self.path_edit.setPlaceholderText("No folder selected")
-        browse_btn = QPushButton("Browse\u2026")
+        browse_btn = QPushButton("BROWSE\u2026")
+        browse_btn.setFixedWidth(110)
         browse_btn.clicked.connect(self.on_browse)
         browse_row.addWidget(self.path_edit)
         browse_row.addWidget(browse_btn)
         root.addLayout(browse_row)
 
-        root.addWidget(self._section_label("Sample  (drag a chip to rearrange, handles between chips resize, double-click to edit or add text (#### or 1001:#### makes a counter), click to delete)"))
+        sample_row = QHBoxLayout()
+        sample_row.addWidget(self._section_label(
+            "Sample  (drag chips to rearrange or down to TEMP to leave them out, delimiters "
+            "anywhere incl. between letters, drag a number's handle to zero-pad, alt-click a "
+            "delimiter to merge, double-click to edit/add/split (#### = counter))"
+        ))
+        sample_row.addStretch(1)
+        self.reset_btn = QPushButton("RESET")
+        self.reset_btn.setObjectName("danger")
+        self.reset_btn.setFixedWidth(110)  # same as BROWSE
+        self.reset_btn.setToolTip("Throw away all edits to the sample")
+        self.reset_btn.clicked.connect(self.on_reset)
+        self.reset_btn.setEnabled(False)
+        sample_row.addWidget(self.reset_btn)
+        root.addLayout(sample_row)
         self.token_bar = TokenBar()
         self.token_bar.changed.connect(self.on_token_bar_changed)
         token_scroll = QScrollArea()
@@ -80,16 +94,12 @@ class RenamerWindow(QWidget):
         token_scroll.setFrameShape(QScrollArea.NoFrame)
         root.addWidget(token_scroll)
 
-        root.addWidget(self._section_label("Output order  (drag chips to reorder)"))
-        self.output_list = QListWidget()
-        self.output_list.setFlow(QListView.LeftToRight)
-        self.output_list.setWrapping(True)
-        self.output_list.setResizeMode(QListView.Adjust)
-        self.output_list.setDragDropMode(QAbstractItemView.InternalMove)
-        self.output_list.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.output_list.setFixedHeight(46)
-        self.output_list.model().rowsMoved.connect(self.on_output_reordered)
-        root.addWidget(self.output_list)
+        root.addWidget(self._section_label("Output"))
+        self.output_name = QLabel("")
+        self.output_name.setObjectName("outputName")
+        self.output_name.setAlignment(Qt.AlignCenter)
+        self.output_name.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(self.output_name)
 
         files_row = QHBoxLayout()
         files_row.addWidget(
@@ -101,7 +111,9 @@ class RenamerWindow(QWidget):
         root.addLayout(files_row)
 
         self.file_table = QTableWidget(0, 2)
-        self.file_table.setHorizontalHeaderLabels(["Original", "New"])
+        self.file_table.setHorizontalHeaderLabels(["ORIGINAL", "NEW"])
+        self.file_table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.file_table.setAlternatingRowColors(True)
         self.file_table.verticalHeader().setVisible(False)
         self.file_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.file_table.horizontalHeader().setHighlightSections(False)
@@ -116,7 +128,7 @@ class RenamerWindow(QWidget):
 
         process_row = QHBoxLayout()
         process_row.addStretch(1)
-        self.process_btn = QPushButton("Process\u2026")
+        self.process_btn = QPushButton("PROCESS\u2026")
         self.process_btn.setObjectName("primary")
         self.process_btn.clicked.connect(self.on_process)
         self.process_btn.setEnabled(False)
@@ -126,8 +138,11 @@ class RenamerWindow(QWidget):
         self.status = QStatusBar()
         root.addWidget(self.status)
 
+    def _status(self, text: str, timeout: int = 0):
+        self.status.showMessage(text.upper(), timeout)
+
     def _section_label(self, text: str) -> QLabel:
-        lbl = QLabel(text)
+        lbl = QLabel(text.upper())
         lbl.setObjectName("sectionLabel")
         return lbl
 
@@ -174,10 +189,11 @@ class RenamerWindow(QWidget):
         self.sample_name = None
         self.sample_state = None
         self.token_bar.set_state(None)
-        self.output_list.clear()
+        self.output_name.setText("")
         self.target_count_label.setText("")
         self.process_btn.setEnabled(False)
-        self.status.showMessage(f"{len(names)} files in {folder}")
+        self.reset_btn.setEnabled(False)
+        self._status(f"{len(names)} files in {folder}")
 
     # -- table helpers ---------------------------------------------------
 
@@ -223,10 +239,20 @@ class RenamerWindow(QWidget):
         self.file_table.blockSignals(False)
         self.on_token_bar_changed()
         self.process_btn.setEnabled(True)
+        self.reset_btn.setEnabled(True)
+
+    def on_reset(self):
+        """Back to the sample's freshly tokenized chips."""
+        if self.sample_name is None:
+            return
+        self.sample_state = EditState.from_name(self.sample_name)
+        self.token_bar.set_state(self.sample_state)
+        self.on_token_bar_changed()
+        self._status("Sample reset", 3000)
 
     def update_target_count(self):
         n = len(self.checked_names())
-        self.target_count_label.setText(f"{n} file(s) marked as targets")
+        self.target_count_label.setText(f"{n} FILE(S) MARKED AS TARGETS")
 
     def on_target_toggled(self, item):
         if item.column() != 0:
@@ -246,39 +272,8 @@ class RenamerWindow(QWidget):
                 names.index(self.sample_name) if self.sample_name in names else 0
             )
         self.token_bar.refresh()
-        self.rebuild_output_list()
         self.update_preview()
-
-    def rebuild_output_list(self):
-        es = self.sample_state
-        if es is None:
-            self.output_list.clear()
-            return
-
-        visible = [i for i in es.output_order if not es.tokens[i].deleted]
-        self.output_list.blockSignals(True)
-        self.output_list.clear()
-        for i in visible:
-            text = es.display_text(i) or "\u2205"
-            item = QListWidgetItem(text)
-            item.setData(Qt.UserRole, i)
-            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
-            self.output_list.addItem(item)
-        self.output_list.blockSignals(False)
-
-    def on_output_reordered(self, *_args):
-        es = self.sample_state
-        if es is None:
-            return
-        visible = iter(
-            self.output_list.item(i).data(Qt.UserRole) for i in range(self.output_list.count())
-        )
-        # deleted chips keep their slots; live chips take the new order
-        es.reorder_output(
-            [i if es.tokens[i].deleted else next(visible) for i in es.output_order]
-        )
-        self.token_bar.refresh()
-        self.update_preview()
+        self.output_name.setText(self.sample_state.render() if self.sample_state else "")
 
     def build_plan(self) -> list[tuple[str, str | None, str | None]]:
         """(old, new, error) for every checked file, in list order."""
@@ -374,7 +369,9 @@ class ProcessPreviewDialog(QDialog):
         self.setWindowTitle("Confirm rename")
         self.resize(520, 420)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("The following files will be renamed:"))
+        title = QLabel("THE FOLLOWING FILES WILL BE RENAMED")
+        title.setObjectName("sectionLabel")
+        layout.addWidget(title)
 
         listw = QListWidget()
         for old, new, err in plan:
@@ -388,7 +385,8 @@ class ProcessPreviewDialog(QDialog):
         layout.addWidget(listw, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Apply")
+        buttons.button(QDialogButtonBox.Ok).setText("APPLY")
+        buttons.button(QDialogButtonBox.Cancel).setText("CANCEL")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

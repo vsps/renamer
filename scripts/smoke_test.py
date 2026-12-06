@@ -11,12 +11,10 @@ os.environ.pop("QT_QPA_PLATFORM", None)
 from PySide6.QtWidgets import QApplication
 
 from renamer.gui.main_window import RenamerWindow
-from renamer.gui.style import STYLESHEET, mono_family
+from renamer.gui.style import apply_theme
 
 app = QApplication(sys.argv)
-mono_family()
-app.setStyle("Fusion")
-app.setStyleSheet(STYLESHEET)
+apply_theme(app)  # fonts, Fusion, dark palette, QSS
 
 win = RenamerWindow(restore_last=False)
 win.resize(1040, 760)
@@ -41,24 +39,25 @@ print("targets:", win.target_count_label.text())
 assert win.new_name_for("shot_003_final.png") == "shot_003_final.png"
 assert win.new_name_for("readme.txt") == ""
 
-# delete the "final." chip entirely, then stretch the number pad
+# chips: shot _ 001 _ final . png -> delete "final" (takes its "_" along),
+# then stretch the number padding
 es = win.sample_state
-final_idx = [i for i in range(len(es.tokens)) if es.text_of(i) == "final."][0]
-es.toggle_deleted(final_idx)
-num_idx = [i for i in range(len(es.tokens)) if es.kind_of(i) == "number"][0]
-es.set_pad_width(num_idx, 5)
+final = next(h for h in es.chips() if es.display_text(h) == "final")
+es.toggle_deleted(final)
+num = next(h for h in es.chips() if es.is_pad_chip(h))
+es.set_pad_width(num, 5)
 win.on_token_bar_changed()
 app.processEvents()
 print("after delete+pad:", win.new_name_for("shot_003_final.png"))
-assert win.new_name_for("shot_003_final.png") == "shot_00003_png"
+assert win.new_name_for("shot_003_final.png") == "shot_00003.png"
 
-# shift+drag equivalent: insert a literal token and grow it
-pos = es.insert_synthetic(1)
+# shift+drag equivalent: insert a literal chip before the number and grow it
+pos = es.insert_synthetic(num)
 es.resize_synthetic(pos, 3)
 win.on_token_bar_changed()
 app.processEvents()
 print("after insert:", win.new_name_for("shot_003_final.png"))
-assert win.new_name_for("shot_003_final.png") == "shot_   00003_png"
+assert win.new_name_for("shot_003_final.png") == "shot_   00003.png"
 
 pix = win.grab()
 out = Path(os.environ.get("TMPDIR", tempfile.gettempdir())) / "renamer_screenshot.png"
