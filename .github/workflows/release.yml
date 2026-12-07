@@ -1,8 +1,13 @@
 name: Build and release
 
-# Push a tag like v1.0.0 to build Windows + macOS executables and
-# publish them on the Releases page. "Run workflow" on the Actions tab
-# builds the same artifacts without releasing (handy for testing).
+# Push a tag like v1.0.0 to build Windows + macOS packages and publish
+# them on the Releases page. "Run workflow" on the Actions tab builds
+# the same files without releasing (handy for testing).
+#
+# Windows: Renamer-windows-x64-setup.exe (per-user installer, no admin)
+#          Renamer-windows-x64.zip       (single portable Renamer.exe)
+# macOS:   Renamer-macos-arm64.dmg       (drag to Applications)
+#          Renamer-macos-arm64.zip       (Renamer.app)
 on:
   push:
     tags: ["v*"]
@@ -16,11 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            asset: Renamer-windows-x64.zip
-          - os: macos-latest
-            asset: Renamer-macos-arm64.zip
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -40,24 +41,71 @@ jobs:
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --windowed --onefile \
-            --name Renamer --paths src --add-data "assets:assets" main.py
-          cd dist && 7z a "../${{ matrix.asset }}" Renamer.exe
+          $ErrorActionPreference = 'Stop'
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.0.0' }
+          New-Item -ItemType Directory -Force release | Out-Null
+
+          # Folder build -> per-user installer
+          pyinstaller --noconfirm --clean --windowed --name Renamer `
+            --paths src --add-data "assets:assets" main.py
+          if ($LASTEXITCODE) { throw 'pyinstaller (onedir) failed' }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { throw 'innosetup install failed' }
+          }
+          & $iscc "/DAppVersion=$version" installer\renamer.iss
+          if ($LASTEXITCODE) { throw 'iscc failed' }
+
+          # Single-file portable exe
+          pyinstaller --noconfirm --clean --windowed --onefile --name Renamer `
+            --distpath dist-onefile --paths src --add-data "assets:assets" main.py
+          if ($LASTEXITCODE) { throw 'pyinstaller (onefile) failed' }
+          Compress-Archive dist-onefile\Renamer.exe release\Renamer-windows-x64.zip
+
+      - name: Check installer installs per-user
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Process release\Renamer-windows-x64-setup.exe `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\Renamer"
+          if (-not (Test-Path "$dir\Renamer.exe")) { throw "Renamer.exe not found in $dir" }
+          if (-not (Test-Path "$dir\_internal\assets\fonts\RobotoMono.ttf")) { throw 'fonts missing' }
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Write-Host "Installed to $dir and uninstalled OK"
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: |
+          set -e
+          mkdir -p release
           pyinstaller --noconfirm --clean --windowed \
             --name Renamer --paths src --add-data "assets:assets" \
             --osx-bundle-identifier com.vsps.renamer main.py
-          ditto -c -k --keepParent dist/Renamer.app "${{ matrix.asset }}"
+          ditto -c -k --keepParent dist/Renamer.app release/Renamer-macos-arm64.zip
+
+          mkdir dmg
+          cp -R dist/Renamer.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Renamer -srcfolder dmg -ov -format UDZO \
+            release/Renamer-macos-arm64.dmg
+
+          # Sanity check: the DMG mounts and holds a runnable app
+          hdiutil attach -nobrowse -mountpoint /tmp/renamer-dmg release/Renamer-macos-arm64.dmg
+          test -x /tmp/renamer-dmg/Renamer.app/Contents/MacOS/Renamer
+          hdiutil detach /tmp/renamer-dmg
+
+      - run: ls -l release
+        shell: bash
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          name: renamer-${{ runner.os }}
+          path: release/*
 
   release:
     needs: build
@@ -66,10 +114,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: release
           merge-multiple: true
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: release/*
           generate_release_notes: true

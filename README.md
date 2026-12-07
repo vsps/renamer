@@ -77,15 +77,26 @@ python main.py
 
 ## Downloads
 
-Prebuilt Windows and macOS (Apple Silicon) builds are on the
-[Releases page](https://github.com/vsps/renamer/releases). They're
-unsigned: on Windows click **More info -> Run anyway** in SmartScreen; on
-macOS right-click the app and choose **Open** the first time (or run
-`xattr -dr com.apple.quarantine Renamer.app`).
+Grab a build from the
+[Releases page](https://github.com/vsps/renamer/releases):
+
+- **Windows installer**: `Renamer-windows-x64-setup.exe`. Installs for
+  the current user only (no admin rights needed) to
+  `%LOCALAPPDATA%\Programs\Renamer`, adds a Start Menu shortcut and an
+  uninstaller in Apps & features.
+- **Windows portable**: `Renamer-windows-x64.zip`, a single `Renamer.exe`
+  that runs from anywhere.
+- **macOS (Apple Silicon)**: `Renamer-macos-arm64.dmg`, drag Renamer to
+  Applications (or `~/Applications`). Same app as a zip:
+  `Renamer-macos-arm64.zip`.
+
+The builds are unsigned: on Windows click **More info -> Run anyway** in
+SmartScreen; on macOS right-click the app and choose **Open** the first
+time (or run `xattr -dr com.apple.quarantine Renamer.app`).
 
 To publish a release, push a version tag; GitHub Actions
-(`.github/workflows/release.yml`) runs the tests, builds both
-executables with PyInstaller and attaches them to the release:
+(`.github/workflows/release.yml`) runs the tests, builds everything above with PyInstaller (installer via
+Inno Setup, `installer/renamer.iss`) and attaches it to the release:
 
 ```
 git tag v1.0.0
