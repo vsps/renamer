@@ -73,6 +73,7 @@ class EditableToken:
     # per-chip state, only meaningful on a chip's head token
     deleted: bool = False
     auto_deleted: bool = False  # hidden because a neighbouring word was deleted
+    skipped: bool = False  # sep chip only: stays put, dropped from the output
     companion: "EditableToken | None" = field(default=None, repr=False)
     pad_width: int | None = None
     override: str | None = None  # literal typed text for the whole chip
@@ -303,6 +304,23 @@ class EditState:
         self.set_chip_extent(prev, self.members(target)[-1])
         return True
 
+    def toggle_sep(self, head: int) -> bool:
+        """Click a standalone separator chip: merge it into its left
+        neighbour as a stripe when that neighbour can absorb it (the
+        character stays, the two chips become one); otherwise just drop
+        its character from the output while the chip stays in place,
+        dimmed, ready to toggle back. Returns True if anything changed."""
+        if not self.is_movable_sep(head):
+            return False
+        h = self.tokens[head]
+        if h.skipped:
+            h.skipped = False
+            return True
+        if self.glue_around(head):
+            return True
+        h.skipped = True
+        return True
+
     def split_chip(self, head: int) -> bool:
         if len(self.members(head)) < 2 or self.tokens[head].edited:
             return False
@@ -506,7 +524,7 @@ class EditState:
         if self.is_locked(head):
             return
         if h.deleted:
-            h.deleted = h.auto_deleted = False
+            h.deleted = h.auto_deleted = h.skipped = False
             c, h.companion = h.companion, None
             if c is not None and c.deleted and c.auto_deleted:
                 c.deleted = c.auto_deleted = False
@@ -656,7 +674,9 @@ class EditState:
 
     def _assemble(self, n: int, texts: list[str]) -> str:
         return "".join(
-            self._chip_text(h, n, texts) for h in self.chips() if not self.tokens[h].deleted
+            self._chip_text(h, n, texts)
+            for h in self.chips()
+            if not self.tokens[h].deleted and not self.tokens[h].skipped
         )
 
     def render(self, seq_index: int | None = None) -> str:

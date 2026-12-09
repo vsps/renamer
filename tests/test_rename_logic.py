@@ -101,6 +101,46 @@ def test_alt_click_glue_and_split():
     assert es.display_text(0) == "my"
 
 
+def test_click_toggle_merges_a_separator_that_has_a_neighbour():
+    es = EditState.from_name("my_file_v2.txt")  # my _ file _ v2 . txt
+    assert es.toggle_sep(1)
+    assert es.render() == "my_file_v2.txt"  # character kept, just merged
+    assert [es.display_text(h) for h in es.chips()] == ["my_file", "_", "v2", ".", "txt"]
+    # reversing the merge (as the stripe-click path does) restores it
+    assert es.split_chip(0)
+    assert [es.display_text(h) for h in es.chips()] == ["my", "_", "file", "_", "v2", ".", "txt"]
+
+
+def test_click_toggle_skips_a_separator_with_no_mergeable_neighbour():
+    es = EditState.from_name("_shot.png")  # leading delimiter: no left neighbour
+    sep = es.chips()[0]
+    assert es.chip_kind(sep) == "sep"
+    assert es.toggle_sep(sep)
+    assert es.tokens[sep].skipped
+    assert es.render() == "shot.png"  # character dropped, chip stays put
+    assert es.toggle_sep(sep)  # click again restores it
+    assert not es.tokens[sep].skipped
+    assert es.render() == "_shot.png"
+
+
+def test_click_toggle_mixes_merged_and_skipped_separators():
+    es = EditState.from_name("a_b_c_d.txt")  # a _ b _ c _ d . txt
+    heads = es.chips()
+    first_sep = heads[1]  # between a and b
+    last_sep = heads[5]  # between c and d
+    assert es.toggle_sep(first_sep)  # merges into "a_b"
+    assert es.toggle_sep(last_sep)  # merges into "c_d"
+    assert es.render() == "a_b_c_d.txt"
+    assert [es.display_text(h) for h in es.chips()] == ["a_b", "_", "c_d", ".", "txt"]
+
+
+def test_click_toggle_ignores_a_locked_chip():
+    es = EditState.from_name("shot_010.png")
+    dot = es.chips()[3]
+    assert es.is_locked(dot)
+    assert not es.toggle_sep(dot)
+
+
 def test_sep_chips_never_own_a_handle_and_locked_chips_cant_merge():
     es = EditState.from_name("a_b.txt")  # a _ b . txt
     assert not es.has_handle(1)

@@ -21,6 +21,14 @@ Interactions:
                                              chip (it becomes a stripe)
   - drag the handle left of a number
     or counter chip                      -> stretch zero-padding
+  - click a delimiter chip               -> toggle it off: merge into its
+                                             left neighbour as a stripe when
+                                             that neighbour can absorb it,
+                                             else just drop its character
+                                             from the name (click again to
+                                             restore it)
+  - click a stripe inside a chip         -> split it back out into its own
+                                             delimiter chip
   - alt-click a delimiter                -> glue its two neighbours
   - alt-click a merged chip              -> split it back
   - double-click a delimiter stripe      -> split the chip there
@@ -32,7 +40,9 @@ Interactions:
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QRegularExpression, QSize, Qt, Signal
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QPointF, QRect, QRectF, QRegularExpression, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -42,7 +52,7 @@ from PySide6.QtGui import (
     QPen,
     QRegularExpressionValidator,
 )
-from PySide6.QtWidgets import QLineEdit, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
 from ..rename_logic import EditState, parse_sequence_pattern
 from .style import COLORS, TAG_PALETTE, TAG_TEXT_COLOR, mono_family, ui_family
@@ -78,11 +88,46 @@ class _ChipEditor(QLineEdit):
 
     cancelled = Signal()
 
+    def __init__(self, text: str, parent, head: int, new: bool, all_matching: bool):
+        super().__init__(text, parent)
+        self.head = head  # chip being edited
+        self.new = new  # a chip inserted just for this edit (removed on cancel)
+        self.all_matching = all_matching  # delimiter edit applies to every matching one
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
             self.cancelled.emit()
             return
         super().keyPressEvent(event)
+
+
+@dataclass
+class _Gesture:
+    """One press-move-release on the bar; exists from press to release.
+
+    mode: "move" (word chip), "sep" (delimiter chip), "temp" (TEMP chip),
+    "pad" (zero-pad handle) or "alt" (alt-click)."""
+
+    mode: str
+    head: int
+    press: QPointF
+    grab_fx: float = 0.5  # where the chip was grabbed, as fractions of its size
+    grab_fy: float = 0.5
+    grab_dx: int = 0  # cursor x minus the chip's left edge
+    pad_start: int = 0  # "pad": padding at press
+    display: list[int] = field(default_factory=list)  # "move": live chips at press
+    slots: list[int] = field(default_factory=list)  # "move": x centres of movable slots
+    # the live drag, once the cursor has passed CLICK_SLOP
+    moving: bool = False
+    x: int = 0
+    y: int = 0
+    target: str | None = None  # "main" / "temp" / "bin"
+    sep_target: tuple | None = None  # ("gap", slot, x) | ("into", head, index, x)
+    order: list[int] | None = None  # main row display order while dragging
+
+    @property
+    def from_temp(self) -> bool:
+        return self.mode == "temp"
 
 
 class TokenBar(QWidget):
@@ -103,42 +148,33 @@ class TokenBar(QWidget):
         self._rects: list[tuple[int, int, int]] = []  # main row: (head, x0, x1)
         self._trects: list[tuple[int, int, int]] = []  # TEMP row: (head, x0, x1)
         self._total_w = 0
-        self._x_off = 0
-        self._hover_slot: int | None = None
+        self._hover_slot: int | None = None  # padding handle under the cursor
 
-        self._mode: str | None = None  # move/click/alt/handle/pad/insert
-        self._press_pos = None
-        self._press_head: int | None = None
-        self._start_x = 0
-
-        # pad drag
-        self._pad_start = 0
-
-        # rearrange drag
-        self._moving = False
-        self._move_grab_dx = 0
-        self._move_cur_x = 0
-        self._move_slots: list[int] = []  # x centres of the movable slots
-        self._move_display: list[int] = []
-        self._move_order: list[int] | None = None  # preview display order
-        self._sep_target = None  # ("gap", slot, x) | ("into", head, index, x)
-        self._target: str | None = None  # "main" / "temp" / "bin" while dragging
-        self._from_temp = False
-        self._grab_fx = 0.5  # where the chip was grabbed, as fractions
-        self._grab_fy = 0.5
-        self._cur_y = 0
-
-        self._editor: _ChipEditor | None = None
-        self._edit_head: int | None = None
-        self._edit_new = False
-        self._edit_all = True
-        self._last_toggled: int | None = None
+        # interaction state, at most one of each at a time; all of it holds
+        # chip indices into self.state, so _reset_interaction() drops it
+        self._g: _Gesture | None = None  # press-move-release in progress
+        self._editor: _ChipEditor | None = None  # in-place text editor
+        self._pending_click: tuple | None = None  # click waiting out a double-click
+        self._swallow_dclick = False  # this click closed the editor
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.timeout.connect(self._fire_pending_click)
 
     # -- state ---------------------------------------------------------
 
     def set_state(self, state: EditState | None):
+        self._reset_interaction()
         self.state = state
         self.refresh()
+
+    def _reset_interaction(self):
+        """Drop any gesture, pending click or open editor without applying
+        it (they point at chips of the state being replaced)."""
+        self._g = None
+        self._click_timer.stop()
+        self._pending_click = None
+        self._swallow_dclick = False
+        self._discard_editor()
 
     def refresh(self):
         """Re-sync layout/size with the current EditState. Call after
@@ -195,9 +231,14 @@ class TokenBar(QWidget):
         z = self._zone()
         return QRect(z.right() - BIN_W - 8, z.center().y() - BIN_W // 2, BIN_W, BIN_W)
 
+    def _drag(self) -> _Gesture | None:
+        """The gesture, if it has turned into a drag."""
+        return self._g if self._g is not None and self._g.moving else None
+
     def _display(self) -> list[int]:
-        if self._moving and self._move_order is not None:
-            return self._move_order
+        g = self._drag()
+        if g is not None and g.order is not None:
+            return g.order
         return self.state.live_chips()
 
     def _temp_display(self) -> list[int]:
@@ -207,12 +248,10 @@ class TokenBar(QWidget):
         self._rects, self._trects = [], []
         if not self.state:
             self._total_w = 0
-            self._x_off = 0
             return
         widths = [(h, self._chip_w(h)) for h in self._display()]
         main_w = sum(w for _, w in widths) + GAP * (len(widths) + 1)
-        self._x_off = max(0, (self.width() - main_w) // 2)
-        x = self._x_off + GAP
+        x = max(0, (self.width() - main_w) // 2) + GAP
         for h, w in widths:
             self._rects.append((h, x, x + w))
             x += w + GAP
@@ -235,6 +274,13 @@ class TokenBar(QWidget):
                 return x0, x1
         return None
 
+    def _index_of(self, head: int | None) -> int | None:
+        """Main-row display index of `head` (also its padding handle's gap)."""
+        for k, (h, _, _) in enumerate(self._rects):
+            if h == head:
+                return k
+        return None
+
     # -- painting --------------------------------------------------------
 
     def paintEvent(self, _event):
@@ -245,7 +291,8 @@ class TokenBar(QWidget):
             p.end()
             return
         y0 = self._y0()
-        dragged = self._press_head if self._moving else None
+        g = self._drag()
+        dragged = g.head if g is not None else None
 
         # main row
         p.setFont(self._font)
@@ -261,7 +308,7 @@ class TokenBar(QWidget):
         p.setPen(QColor(COLORS["muted"]))
         p.drawText(QRect(0, self._label_y(), 200, LABEL_H), Qt.AlignLeft | Qt.AlignVCenter, "TEMP")
         zone = self._zone()
-        hot_zone = self._moving and not self._from_temp and self._target == "temp"
+        hot_zone = g is not None and not g.from_temp and g.target == "temp"
         p.setPen(QPen(QColor(COLORS["outline"] if hot_zone else COLORS["border"]), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(QRectF(zone).adjusted(0.5, 0.5, -0.5, -0.5), CHIP_RADIUS, CHIP_RADIUS)
@@ -274,10 +321,10 @@ class TokenBar(QWidget):
                 self._paint_slot(p, QRectF(x0, ty, x1 - x0, TCHIP_H))
                 continue
             self._paint_scaled(p, h, x0, ty, TEMP_SCALE)
-        self._paint_bin(p, self._bin_rect(), hot=self._moving and self._target == "bin")
+        self._paint_bin(p, self._bin_rect(), hot=g is not None and g.target == "bin")
 
-        if dragged is not None:
-            self._paint_dragged(p, dragged, y0)
+        if g is not None:
+            self._paint_dragged(p, g, y0)
         else:
             self._paint_handles(p, y0)
         p.end()
@@ -296,21 +343,21 @@ class TokenBar(QWidget):
         self._paint_chip(p, QRect(0, 0, self._chip_w(head), CHIP_H), head, lifted=lifted)
         p.restore()
 
-    def _paint_dragged(self, p: QPainter, head: int, y0: int):
-        in_main = self._target == "main"
+    def _paint_dragged(self, p: QPainter, g: _Gesture, y0: int):
+        in_main = g.target == "main"
         scale = 1.0 if in_main else TEMP_SCALE
-        w, h = self._chip_w(head) * scale, CHIP_H * scale
-        left = self._move_cur_x - self._grab_fx * w
-        if in_main and not self._from_temp:
+        w, h = self._chip_w(g.head) * scale, CHIP_H * scale
+        left = g.x - g.grab_fx * w
+        if in_main and not g.from_temp:
             top = y0 - 6  # rearranging: stays on the row
         else:
-            top = self._cur_y - self._grab_fy * h
-        sep_drag = self._mode == "sep" and in_main
+            top = g.y - g.grab_fy * h
+        sep_drag = g.mode == "sep" and in_main
         p.setOpacity(0.55 if sep_drag else 1.0)  # keep the drop point visible
-        self._paint_scaled(p, head, left, top, scale, lifted=True)
+        self._paint_scaled(p, g.head, left, top, scale, lifted=True)
         p.setOpacity(1.0)
-        if in_main and self._sep_target is not None:
-            cx = self._sep_target[-1]
+        if in_main and g.sep_target is not None:
+            cx = g.sep_target[-1]
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(COLORS["caret"]))
             p.drawRect(QRect(cx - 1, y0 - 8, 3, CHIP_H + 16))
@@ -318,6 +365,8 @@ class TokenBar(QWidget):
     def _chip_colors(self, head: int):
         tok = self.state.tokens[head]
         if self._is_sep(head):
+            if tok.skipped:
+                return QColor(COLORS["sep_deleted"]), QColor(COLORS["muted"])
             return QColor(COLORS["sep_chip"]), QColor(COLORS["sep_text"])
         return QColor(TAG_PALETTE[tok.color % len(TAG_PALETTE)]), QColor(TAG_TEXT_COLOR)
 
@@ -373,11 +422,11 @@ class TokenBar(QWidget):
 
     def _paint_handles(self, p: QPainter, y0: int):
         cy = y0 + CHIP_H / 2
-        active = self._handle_slot_of(self._press_head) if self._mode == "pad" else None
-        for k, (h, _, _) in enumerate(self._rects):
+        g = self._g
+        active = self._index_of(g.head) if g is not None and g.mode == "pad" else None
+        for slot, (h, _, _) in enumerate(self._rects):
             if not self.state.is_paddable(h):
                 continue
-            slot = k
             x = self._seam_x(slot)
             hot = slot in (self._hover_slot, active)
             p.setPen(Qt.NoPen)
@@ -435,14 +484,12 @@ class TokenBar(QWidget):
                 return k
         return len(self._rects)
 
-    def _handle_slot_of(self, head):
-        """Gap index of the padding handle for `head` (its left gap)."""
-        if head is None:
-            return None
-        for k, (h, _, _) in enumerate(self._rects):
-            if h == head:
-                return k
-        return None
+    def _gap_slot(self, x: int) -> int:
+        """Nearest gap a chip can be inserted or dropped into."""
+        return min(self._nearest_slot(x), self._insert_limit())
+
+    def _movable_slots(self) -> list[int]:
+        return [(a + b) // 2 for h, a, b in self._rects if not self.state.is_fixed(h)]
 
     def _handle_at(self, x: int, y: int):
         """Number/counter chip whose padding handle is under (x, y)."""
@@ -469,64 +516,37 @@ class TokenBar(QWidget):
                 return h, idx
         return None
 
-    def _drop_target(self, x: int, y: int) -> str | None:
+    def _drop_target(self, x: int, y: int, from_temp: bool) -> str | None:
         if self._bin_rect().adjusted(-6, -6, 6, 6).contains(x, y):
             return "bin"
         if y >= self._mid_y():
-            return None if self._from_temp else "temp"
+            return None if from_temp else "temp"
         return "main"
 
-    # -- mouse events -------------------------------------------------------
-
-    def mousePressEvent(self, event):
-        if not self.state or event.button() != Qt.LeftButton:
-            return
-        x = int(event.position().x())
-        y = int(event.position().y())
-        self._press_pos = event.position()
-        self._start_x = x
-        self._moving = False
-        self._mode = None
-        self._target = None
-        self._from_temp = False
-        mods = event.modifiers()
-
-        th = self._temp_hit(x, y)
-        if th is not None:
-            x0, x1 = next((a, b) for h, a, b in self._trects if h == th)
-            self._mode = "temp"
-            self._from_temp = True
-            self._press_head = th
-            self._grab_fx = (x - x0) / max(1, x1 - x0)
-            self._grab_fy = (y - self._ty()) / TCHIP_H
-            return
-
+    def _sep_target_at(self, x: int, y: int, head: int):
+        """Where a dragged delimiter would land: between the letters of a
+        text chip under the cursor, else the nearest gap between chips."""
         d = self._hit(x, y)
-        self._press_head = self._rects[d][0] if d is not None else None
+        if d is not None:
+            h, x0, _ = self._rects[d]
+            if h != head and self.state.can_insert_into(h):
+                off = self._text_offset(h)
+                n = len(self.state.display_text(h))
+                i = round((x - x0 - off) / self._char_w())
+                if 0 < i < n:
+                    return ("into", h, i, x0 + off + i * self._char_w())
+        slot = self._gap_slot(x)
+        return ("gap", slot, self._seam_x(slot))
 
-        h = self._handle_at(x, y)
-        if h is not None:
-            self._mode = "pad"
-            self._press_head = h
-            self._pad_start = self.state.pad_value(h)
-            self.update()
-            return
-
-        if d is None:
-            return
-        _, x0, x1 = self._rects[d]
-        self._grab_fx = (x - x0) / max(1, x1 - x0)
-        self._grab_fy = (y - self._y0()) / CHIP_H
-        self._move_grab_dx = x - x0
-        if mods & Qt.AltModifier:
-            self._mode = "alt"
-        elif self.state.is_movable_sep(self._press_head):
-            self._mode = "sep"
-            self._sep_target = None
-        elif self.state.is_fixed(self._press_head):
-            self._mode = "click"
-        else:
-            self._begin_move(d, x)
+    def _order_with(self, head: int, centre: float, display: list[int],
+                    slots: list[int]) -> list[int]:
+        """`display` with word chip `head` moved to the movable slot nearest
+        `centre`; delimiters and other fixed chips keep their places."""
+        target = min(range(len(slots)), key=lambda k: abs(centre - slots[k]))
+        movable = [h for h in display if not self.state.is_fixed(h) and h != head]
+        movable.insert(target, head)
+        it = iter(movable)
+        return [h if self.state.is_fixed(h) else next(it) for h in display]
 
     def _insert_pos(self, slot: int, display: list[int]) -> int:
         """Token position for a chip inserted at display gap `slot`:
@@ -535,89 +555,103 @@ class TokenBar(QWidget):
             return display[0] if display else 0
         return self.state.members(display[slot - 1])[-1] + 1
 
-    def _begin_move(self, d: int, x: int):
-        self._mode = "move"
-        self._move_display = self.state.live_chips()
-        self._move_slots = [
-            (rx0 + rx1) // 2 for h, rx0, rx1 in self._rects if not self.state.is_fixed(h)
-        ]
+    def _after_edit(self, edited: bool):
+        self.refresh()
+        if edited:
+            self.changed.emit()
 
-    def _compute_sep_target(self, x: int, y: int):
-        """Where a dragged delimiter would land: between the letters of a
-        text chip under the cursor, else the nearest gap between chips."""
+    # -- mouse events -------------------------------------------------------
+
+    def mousePressEvent(self, event):
+        if not self.state or event.button() != Qt.LeftButton:
+            return
+        self._g = None
+        # a click on the bar while editing only commits the edit, and the
+        # double-click it may turn into is ignored
+        self._swallow_dclick = self._editor is not None
+        if self._editor is not None:
+            self._finish_edit(True)
+            return
+        self._g = self._gesture_at(event)
+        self.update()
+
+    def _gesture_at(self, event) -> _Gesture | None:
+        """What a press at this point starts, if anything."""
+        pos = event.position()
+        x, y = int(pos.x()), int(pos.y())
+        th = self._temp_hit(x, y)
+        if th is not None:
+            x0, x1 = next((a, b) for h, a, b in self._trects if h == th)
+            return _Gesture("temp", th, pos, grab_fx=(x - x0) / max(1, x1 - x0),
+                            grab_fy=(y - self._ty()) / TCHIP_H)
+        h = self._handle_at(x, y)
+        if h is not None:
+            return _Gesture("pad", h, pos, pad_start=self.state.pad_value(h))
         d = self._hit(x, y)
-        if d is not None:
-            h, x0, _ = self._rects[d]
-            if h != self._press_head and self.state.can_insert_into(h):
-                off = self._text_offset(h)
-                n = len(self.state.display_text(h))
-                i = round((x - x0 - off) / self._char_w())
-                if 0 < i < n:
-                    return ("into", h, i, x0 + off + i * self._char_w())
-        slot = min(self._nearest_slot(x), self._insert_limit())
-        return ("gap", slot, self._seam_x(slot))
+        if d is None:
+            return None
+        head, x0, x1 = self._rects[d]
+        if event.modifiers() & Qt.AltModifier:
+            mode = "alt"
+        elif self.state.is_movable_sep(head):
+            mode = "sep"
+        elif self.state.is_fixed(head):
+            return None
+        else:
+            mode = "move"
+        g = _Gesture(mode, head, pos, grab_fx=(x - x0) / max(1, x1 - x0),
+                     grab_fy=(y - self._y0()) / CHIP_H, grab_dx=x - x0)
+        if mode == "move":
+            g.display, g.slots = self.state.live_chips(), self._movable_slots()
+        return g
 
-    def _compute_move_order(self, x: int) -> list[int]:
-        head = self._press_head
-        centre = (x - self._move_grab_dx) + self._chip_w(head) / 2
-        target = min(range(len(self._move_slots)), key=lambda k: abs(centre - self._move_slots[k]))
-        movable = [h for h in self._move_display if not self.state.is_fixed(h)]
-        movable.remove(head)
-        movable.insert(target, head)
-        it = iter(movable)
-        return [h if self.state.is_fixed(h) else next(it) for h in self._move_display]
+    def _moved(self, g: _Gesture, pos: QPointF) -> bool:
+        return (pos - g.press).manhattanLength() > CLICK_SLOP
 
     def mouseMoveEvent(self, event):
         if not self.state:
             return
-        x = int(event.position().x())
-        y = int(event.position().y())
-        char_w = self._char_w()
+        x, y = int(event.position().x()), int(event.position().y())
+        g = self._g
+        if g is None or g.mode == "alt":
+            self._hover(x, y)
+            return
 
-        if self._mode in ("sep", "move", "temp"):
-            if not self._moving and self._moved(event):
-                self._moving = True
-                self.setCursor(Qt.ClosedHandCursor)
-            if not self._moving:
+        if g.mode == "pad":
+            delta = round((g.press.x() - x) / self._char_w())  # drag left = more padding
+            new_pad = max(1, min(20, g.pad_start + delta))
+            if self.state.pad_value(g.head) != new_pad:
+                self.state.set_pad_width(g.head, new_pad)
+                self._after_edit(True)
+            return
+
+        if not g.moving:
+            if not self._moved(g, event.position()):
                 return
-            self._move_cur_x, self._cur_y = x, y
-            self._target = self._drop_target(x, y)
-            head = self._press_head
-            if self._mode == "temp":
-                self._move_order = None
-                self._relayout()
-                if self._target == "main" and self.state.is_movable_sep(head):
-                    slot = min(self._nearest_slot(x), self._insert_limit())
-                    self._sep_target = ("gap", slot, self._seam_x(slot))
-                else:
-                    self._sep_target = None
-            elif self._target != "main":
-                # heading for TEMP / the bin: the main row closes up
-                self._sep_target = None
-                self._move_order = [h for h in self.state.live_chips() if h != head]
-                self._relayout()
-            elif self._mode == "sep":
-                self._move_order = None
-                self._relayout()
-                self._sep_target = self._compute_sep_target(x, y)
+            g.moving = True
+            self.setCursor(Qt.ClosedHandCursor)
+        g.x, g.y = x, y
+        g.target = self._drop_target(x, y, g.from_temp)
+        g.order = g.sep_target = None
+        if g.target != "main":
+            if not g.from_temp:  # heading for TEMP / the bin: the main row closes up
+                g.order = [h for h in self.state.live_chips() if h != g.head]
+        elif g.mode == "move":
+            centre = x - g.grab_dx + self._chip_w(g.head) / 2
+            g.order = self._order_with(g.head, centre, g.display, g.slots)
+        self._relayout()
+        if g.target == "main" and self.state.is_movable_sep(g.head):
+            if g.from_temp:
+                slot = self._gap_slot(x)
+                g.sep_target = ("gap", slot, self._seam_x(slot))
             else:
-                self._move_order = self._compute_move_order(x)
-                self._relayout()
-            self.update()
-            return
+                g.sep_target = self._sep_target_at(x, y, g.head)
+        self.update()
 
-        if self._mode == "pad":
-            delta = round((self._start_x - x) / char_w)  # drag left = more padding
-            new_pad = max(1, min(20, self._pad_start + delta))
-            if self.state.pad_value(self._press_head) != new_pad:
-                self.state.set_pad_width(self._press_head, new_pad)
-                self.refresh()
-                self.changed.emit()
-            return
-
-        # hover cursor feedback
+    def _hover(self, x: int, y: int):
+        """Cursor and handle highlight feedback when no drag is running."""
         h = self._handle_at(x, y)
-        slot = self._handle_slot_of(h)
+        slot = self._index_of(h)
         if slot != self._hover_slot:
             self._hover_slot = slot
             self.update()
@@ -632,117 +666,120 @@ class TokenBar(QWidget):
         else:
             self.setCursor(Qt.ArrowCursor)
 
-    def _apply_sep_drop(self, head: int, target):
-        if target is None:
-            return
-        if target[0] == "into":
-            _, word, index, _ = target
-            self.state.insert_into(head, word, index)
-        else:
-            self.state.move_to_live_gap(head, target[1])
-
-    def _restore_at(self, head: int, x: int):
-        """Bring a TEMP chip back into the name, near where it's dropped."""
-        self.state.toggle_deleted(head)
-        self._move_order = None
-        self._relayout()
-        if self.state.is_movable_sep(head):
-            self.state.move_to_live_gap(head, min(self._nearest_slot(x), self._insert_limit()))
-        elif not self.state.is_fixed(head):
-            self._press_head = head
-            self._move_grab_dx = self._chip_w(head) // 2
-            self._move_display = self.state.live_chips()
-            self._move_slots = [
-                (a + b) // 2 for h, a, b in self._rects if not self.state.is_fixed(h)
-            ]
-            self.state.arrange_live(self._compute_move_order(x))
-
     def leaveEvent(self, event):
         if self._hover_slot is not None:
             self._hover_slot = None
             self.update()
         super().leaveEvent(event)
 
-    def _moved(self, event) -> bool:
-        return (
-            self._press_pos is not None
-            and (event.position() - self._press_pos).manhattanLength() > CLICK_SLOP
-        )
-
     def mouseReleaseEvent(self, event):
-        mode, self._mode = self._mode, None
-        target, self._target = self._target, None
-        moving, self._moving = self._moving, False
-        sep_target, self._sep_target = self._sep_target, None
-        order, self._move_order = self._move_order, None
-        head = self._press_head
-        x = int(event.position().x())
+        g, self._g = self._g, None
+        if g is None or not self.state:
+            return
+        pos = event.position()
+        x, y = int(pos.x()), int(pos.y())
         edited = False
-
-        if mode in ("sep", "move", "temp") and moving:
-            if target == "bin":
-                self.state.discard(head)
-                edited = True
-            elif mode == "temp":
-                if target == "main":
-                    self._restore_at(head, x)
-                    edited = True
-            elif target == "temp":
-                self.state.toggle_deleted(head)
-                edited = True
-            elif mode == "sep":
-                self._apply_sep_drop(head, sep_target)
-                edited = True
-            elif order is not None:
-                self.state.arrange_live(order)
-                edited = True
+        if g.moving:
+            edited = self._drop(g, x)
             self.setCursor(Qt.OpenHandCursor)
-        elif mode == "alt":
-            if not self._moved(event):
-                edited = (
-                    self.state.glue_around(head) if self._is_sep(head) else self.state.split_chip(head)
-                )
-        self._from_temp = False
-        self._press_pos = None
-        self.refresh()
-        if edited:
-            self.changed.emit()
+        elif g.mode == "sep":
+            self._defer_click(("sep", g.head))
+        elif g.mode == "move" and (stripe := self._stripe_at(x, y)) is not None:
+            self._defer_click(("split", stripe))
+        elif g.mode == "alt" and not self._moved(g, pos):
+            edited = (
+                self.state.glue_around(g.head) if self._is_sep(g.head)
+                else self.state.split_chip(g.head)
+            )
+        self._after_edit(edited)
+
+    def _drop(self, g: _Gesture, x: int) -> bool:
+        """Apply a finished drag. Returns True if the model changed."""
+        if g.target == "bin":
+            self.state.discard(g.head)
+        elif g.from_temp:
+            if g.target != "main":
+                return False
+            self._restore_at(g.head, x)
+        elif g.target == "temp":
+            self.state.toggle_deleted(g.head)
+        elif g.mode == "sep":
+            if g.sep_target is None:
+                return False
+            if g.sep_target[0] == "into":
+                _, word, index, _ = g.sep_target
+                self.state.insert_into(g.head, word, index)
+            else:
+                self.state.move_to_live_gap(g.head, g.sep_target[1])
+        elif g.order is not None:
+            self.state.arrange_live(g.order)
+        else:
+            return False
+        return True
+
+    def _restore_at(self, head: int, x: int):
+        """Bring a TEMP chip back into the name, near where it's dropped."""
+        self.state.toggle_deleted(head)
+        self._relayout()
+        if self.state.is_movable_sep(head):
+            self.state.move_to_live_gap(head, self._gap_slot(x))
+        elif not self.state.is_fixed(head):
+            order = self._order_with(head, x, self.state.live_chips(), self._movable_slots())
+            self.state.arrange_live(order)
+
+    # -- single clicks that wait out a possible double-click -----------------
+
+    def _defer_click(self, action: tuple):
+        self._pending_click = action
+        self._click_timer.start(QApplication.doubleClickInterval())
+
+    def _apply_click(self, action: tuple) -> bool:
+        kind, arg = action
+        if kind == "sep":
+            return self.state.toggle_sep(arg)
+        return self.state.split_at(*arg)  # "split"
+
+    def _fire_pending_click(self):
+        action, self._pending_click = self._pending_click, None
+        if action is not None and self.state:
+            self._after_edit(self._apply_click(action))
 
     # -- in-place text editing ------------------------------------------
 
     def mouseDoubleClickEvent(self, event):
         if not self.state or event.button() != Qt.LeftButton:
             return
-        self._mode = None
-        x = int(event.position().x())
-        y = int(event.position().y())
+        # the double-click replaces the second press: whatever the first
+        # click set up (gesture, deferred click) is superseded
+        self._g = None
+        self._click_timer.stop()
+        self._pending_click = None
+        if self._editor is not None or self._swallow_dclick:
+            self._swallow_dclick = False
+            self._finish_edit(True)
+            return
+        self.refresh()
+        x, y = int(event.position().x()), int(event.position().y())
         if y >= self._mid_y():
             return
         d = self._hit(x, y)
-        if d is not None:
-            h = self._rects[d][0]
-            stripe = self._stripe_at(x, y)
-            if stripe is not None:
-                self.state.split_at(*stripe)
-                self.refresh()
-                self.changed.emit()
-                return
+        if d is None:  # a gap: insert a new chip and type into it
+            slot = self._gap_slot(x)
+            idx = self.state.insert_synthetic(
+                self._insert_pos(slot, self.state.live_chips()),
+                out_slot=self.state.live_to_full_slot(slot),
+            )
             self.refresh()
-            self._edit_all = not (event.modifiers() & Qt.ControlModifier)
-            self._start_editor(h)
-            return
-        display = self.state.live_chips()
-        slot = min(self._nearest_slot(x), self._insert_limit())
-        idx = self.state.insert_synthetic(
-            self._insert_pos(slot, display), out_slot=self.state.live_to_full_slot(slot)
-        )
-        self.refresh()
-        self._edit_all = False
-        self._start_editor(idx, new=True)
+            self._start_editor(idx, new=True)
+        elif (stripe := self._stripe_at(x, y)) is not None:
+            self._after_edit(self._apply_click(("split", stripe)))
+        else:
+            ctrl = bool(event.modifiers() & Qt.ControlModifier)
+            self._start_editor(self._rects[d][0], all_matching=not ctrl)
 
-    def _start_editor(self, head: int, new: bool = False):
+    def _start_editor(self, head: int, new: bool = False, all_matching: bool = False):
         x0, x1 = self._rect_of(head)
-        ed = _ChipEditor(self.state.edit_text(head), self)
+        ed = _ChipEditor(self.state.edit_text(head), self, head, new, all_matching)
         ed.setValidator(QRegularExpressionValidator(QRegularExpression(BAD_FILENAME_CHARS), ed))
         ed.setAlignment(Qt.AlignCenter)
         fill, text_color = self._chip_colors(head)
@@ -756,27 +793,33 @@ class TokenBar(QWidget):
         )
         w = max(x1 - x0, self._char_w() * 6) + 8
         ed.setGeometry((x0 + x1) // 2 - w // 2, self._y0(), w, CHIP_H)
-        ed.editingFinished.connect(lambda: self._finish_edit(True))
-        ed.cancelled.connect(lambda: self._finish_edit(False))
-        self._editor, self._edit_head, self._edit_new = ed, head, new
+        # bound to this editor, so a late editingFinished from a closing
+        # editor can't finish its successor
+        ed.editingFinished.connect(lambda: self._finish_edit(True, ed))
+        ed.cancelled.connect(lambda: self._finish_edit(False, ed))
+        self._editor = ed
         ed.show()
         ed.setFocus()
         ed.selectAll()
 
-    def _finish_edit(self, commit: bool):
-        ed = self._editor
-        if ed is None:
+    def _discard_editor(self):
+        """Close the editor without touching the model."""
+        ed, self._editor = self._editor, None
+        if ed is not None:
+            ed.blockSignals(True)
+            ed.hide()
+            ed.deleteLater()
+
+    def _finish_edit(self, commit: bool, ed: _ChipEditor | None = None):
+        if self._editor is None or (ed is not None and ed is not self._editor):
             return
-        self._editor = None
-        text, h, new = ed.text(), self._edit_head, self._edit_new
-        ed.blockSignals(True)
-        ed.hide()
-        ed.deleteLater()
+        ed = self._editor
+        self._discard_editor()
         if commit:
+            text = ed.text()
             if parse_sequence_pattern(text) is None:
                 text = text.replace(":", "")
-            self.state.set_text(h, text, all_matching=self._edit_all)
-        elif new:
-            self.state.remove_token_at(h)
-        self.refresh()
-        self.changed.emit()
+            self.state.set_text(ed.head, text, all_matching=ed.all_matching)
+        elif ed.new:
+            self.state.remove_token_at(ed.head)
+        self._after_edit(True)

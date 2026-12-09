@@ -254,4 +254,31 @@ edit(QPoint((second[1] + second[2]) // 2, y()), "+", mod=Qt.ControlModifier)
 print("after delimiter edits:", es.render())
 assert es.render() == "a-b+c.txt"
 
+# --- 10. rapid repeated double-clicks never stack editors or empty chips -----
+from PySide6.QtWidgets import QLineEdit
+
+
+def open_editors():
+    app.processEvents()
+    return [e for e in bar.findChildren(QLineEdit) if e.isVisible()]
+
+
+for target in ("gap", "chip"):
+    es = load("shot_010_v003.exr")
+    before = chips()
+    for _ in range(4):
+        p = QPoint(bar._seam_x(1), y()) if target == "gap" else chip("010")
+        QTest.mouseClick(bar, L, NOMOD, p)
+        QTest.mouseDClick(bar, L, NOMOD, p)
+        assert len(open_editors()) <= 1, (target, len(open_editors()))
+    if bar._editor is not None:
+        QTest.keyClick(bar._editor, Qt.Key_Escape)
+    assert not open_editors() and chips() == before, (target, chips())
+    assert es.render() == "shot_010_v003.exr", es.render()
+# an editor left open is dropped when the bar gets a new state (file switch / reset)
+QTest.mouseDClick(bar, L, NOMOD, chip("010"))
+load("a_b.txt")
+assert bar._editor is None and not open_editors()
+print("rapid double-clicks ok")
+
 print("ALL MOUSE-DRIVEN INTERACTIONS OK")

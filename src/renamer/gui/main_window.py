@@ -29,6 +29,7 @@ from ..rename_logic import EditState, StructureMismatch
 from ..sequence import detect_sequences
 from .style import COLORS
 from .token_bar import TokenBar
+from .update_banner import UpdateBanner
 
 
 class RenamerWindow(QWidget):
@@ -57,6 +58,9 @@ class RenamerWindow(QWidget):
         root.setContentsMargins(12, 12, 12, 0)
         root.setSpacing(6)
 
+        self.update_banner = UpdateBanner()
+        root.addWidget(self.update_banner)
+
         browse_row = QHBoxLayout()
         self.path_edit = QLineEdit()
         self.path_edit.setReadOnly(True)
@@ -71,8 +75,8 @@ class RenamerWindow(QWidget):
         sample_row = QHBoxLayout()
         sample_row.addWidget(self._section_label(
             "Sample  (drag chips to rearrange or down to TEMP to leave them out, delimiters "
-            "anywhere incl. between letters, drag a number's handle to zero-pad, alt-click a "
-            "delimiter to merge, double-click to edit/add/split (#### = counter))"
+            "anywhere incl. between letters, drag a number's handle to zero-pad, click a "
+            "delimiter to merge/skip it, double-click to edit/add/split (#### = counter))"
         ))
         sample_row.addStretch(1)
         self.reset_btn = QPushButton("RESET")

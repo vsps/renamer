@@ -39,6 +39,18 @@ jobs:
       - name: Run tests
         run: python -m pytest tests/ -q
 
+      - name: Write app version
+        shell: bash
+        run: |
+          set -e
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0"
+          fi
+          printf '__version__ = "%s"\n' "$version" > src/renamer/_version.py
+          echo "Building version $version"
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

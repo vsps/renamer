@@ -94,6 +94,13 @@ The builds are unsigned: on Windows click **More info -> Run anyway** in
 SmartScreen; on macOS right-click the app and choose **Open** the first
 time (or run `xattr -dr com.apple.quarantine Renamer.app`).
 
+A packaged build checks GitHub Releases for a newer tag on startup
+(`src/renamer/update_check.py`) and shows a dismissible banner with a
+**Download** button pointing at the matching installer/DMG when one
+exists; **Skip this version** silences that specific version. Builds
+run from source (`python main.py`) never check (`src/renamer/_version.py`
+is "0.0.0" outside CI, which the updater treats as a dev build).
+
 To publish a release, push a version tag; GitHub Actions
 (`.github/workflows/release.yml`) runs the tests, builds everything above with PyInstaller (installer via
 Inno Setup, `installer/renamer.iss`) and attaches it to the release:

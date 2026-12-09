@@ -15,6 +15,7 @@ def main():
     apply_theme(app)  # fonts, Fusion, dark palette, QSS
     win = RenamerWindow()
     win.show()
+    win.update_banner.start_check()
     sys.exit(app.exec())
 
 
