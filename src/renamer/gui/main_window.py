@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+import sys
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,11 +26,28 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import context_menu
 from ..rename_logic import EditState, StructureMismatch
 from ..sequence import detect_sequences
 from .style import COLORS
 from .token_bar import TokenBar
 from .update_banner import UpdateBanner
+
+
+class PathBar(QLineEdit):
+    """Path input you can paste into directly. Plain Enter is swallowed
+    (so a half-typed/pasted path can't fire early); Shift+Enter confirms
+    it as the folder to load."""
+
+    confirmed = Signal(str)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if event.modifiers() & Qt.ShiftModifier:
+                self.confirmed.emit(self.text())
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class RenamerWindow(QWidget):
@@ -62,14 +80,21 @@ class RenamerWindow(QWidget):
         root.addWidget(self.update_banner)
 
         browse_row = QHBoxLayout()
-        self.path_edit = QLineEdit()
-        self.path_edit.setReadOnly(True)
-        self.path_edit.setPlaceholderText("No folder selected")
+        self.path_edit = PathBar()
+        self.path_edit.setPlaceholderText(
+            "No folder selected \u2014 paste a path, Shift+Enter to confirm"
+        )
+        self.path_edit.confirmed.connect(self.on_path_entered)
         browse_btn = QPushButton("BROWSE\u2026")
         browse_btn.setFixedWidth(110)
         browse_btn.clicked.connect(self.on_browse)
         browse_row.addWidget(self.path_edit)
         browse_row.addWidget(browse_btn)
+        if sys.platform == "win32":
+            self.context_menu_btn = QPushButton("")
+            self.context_menu_btn.clicked.connect(self.on_toggle_context_menu)
+            browse_row.addWidget(self.context_menu_btn)
+            self._refresh_context_menu_btn()
         root.addLayout(browse_row)
 
         sample_row = QHBoxLayout()
@@ -158,11 +183,40 @@ class RenamerWindow(QWidget):
         if not folder:
             return
         self.load_folder(folder)
-        self.settings.setValue("last_folder", folder)
+
+    def on_path_entered(self, text: str):
+        """Shift+Enter in the path bar: accept a pasted/typed path."""
+        path = text.strip().strip('"')
+        if not path or not os.path.isdir(path):
+            self._status(f"Not a folder: {path or '(empty)'}", 4000)
+            return
+        self.load_folder(path)
+
+    def on_toggle_context_menu(self):
+        try:
+            if context_menu.is_installed():
+                context_menu.uninstall()
+            else:
+                context_menu.install()
+        except Exception as e:
+            QMessageBox.warning(self, "renamer", f"Couldn't update the registry:\n{e}")
+        self._refresh_context_menu_btn()
+
+    def _refresh_context_menu_btn(self):
+        installed = context_menu.is_installed()
+        self.context_menu_btn.setText(
+            "REMOVE \u201cRENAME HERE\u201d" if installed else "ADD \u201cRENAME HERE\u201d"
+        )
+        self.context_menu_btn.setToolTip(
+            "Remove the Explorer right-click \u201cRename here\u201d entry"
+            if installed
+            else "Add \u201cRename here\u201d to the Explorer right-click menu for folders"
+        )
 
     def load_folder(self, folder: str):
         self.folder = folder
         self.path_edit.setText(folder)
+        self.settings.setValue("last_folder", folder)
         try:
             names = sorted(
                 n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))
