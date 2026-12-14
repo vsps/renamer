@@ -31,6 +31,10 @@ Interactions:
                                              delimiter chip
   - alt-click a delimiter                -> glue its two neighbours
   - alt-click a merged chip              -> split it back
+  - click the + badge between two chips  -> glue them into one (it shows
+                                             when nothing separates them
+                                             any more: their delimiter was
+                                             deleted or dragged to TEMP)
   - double-click a delimiter stripe      -> split the chip there
   - double-click a chip                  -> edit its text in place (on a
                                              delimiter: every matching
@@ -66,6 +70,11 @@ SEP_PAD = 7  # delimiter chips get a little side padding so they're grabbable
 HANDLE_HIT = 9  # px either side of a seam that grabs its handle
 HANDLE_W = 6
 HANDLE_H = 32
+# the + badge that joins two chips which nothing separates any more: a
+# small circle straddling their top edge, centred on the gap between them
+JOIN_R = 9
+JOIN_ARM = 4.0  # half-length of the plus sign's arms
+JOIN_HIT = JOIN_R + 2
 CLICK_SLOP = 4
 # TEMP row: same chips drawn at TEMP_SCALE, with a label and a bin
 TEMP_SCALE = 0.6
@@ -149,6 +158,7 @@ class TokenBar(QWidget):
         self._trects: list[tuple[int, int, int]] = []  # TEMP row: (head, x0, x1)
         self._total_w = 0
         self._hover_slot: int | None = None  # padding handle under the cursor
+        self._hover_join: int | None = None  # x of the join badge under the cursor
 
         # interaction state, at most one of each at a time; all of it holds
         # chip indices into self.state, so _reset_interaction() drops it
@@ -180,6 +190,7 @@ class TokenBar(QWidget):
         """Re-sync layout/size with the current EditState. Call after
         any edit that didn't originate from this widget's own mouse
         handlers (which already do this internally)."""
+        self._hover_join = None  # badges move with the chips
         self._relayout()
         self._resize_to_content()
         self.update()
@@ -327,6 +338,7 @@ class TokenBar(QWidget):
             self._paint_dragged(p, g, y0)
         else:
             self._paint_handles(p, y0)
+            self._paint_join_badges(p, y0)
         p.end()
 
     def _paint_slot(self, p: QPainter, r: QRectF):
@@ -435,6 +447,19 @@ class TokenBar(QWidget):
                 QRectF(x - HANDLE_W / 2, cy - HANDLE_H / 2, HANDLE_W, HANDLE_H), 3, 3
             )
 
+    def _paint_join_badges(self, p: QPainter, y0: int):
+        """A + in a circle on the seam between two chips that nothing
+        separates any more: click it to glue them back into one chip."""
+        for _, jx in self._join_gaps():
+            hot = jx == self._hover_join
+            c = QPointF(jx, y0)
+            p.setPen(QPen(QColor(COLORS["outline_hover"] if hot else COLORS["outline"]), 1.2))
+            p.setBrush(QColor(COLORS["bg"]))  # opaque: it sits over both chips
+            p.drawEllipse(c, JOIN_R, JOIN_R)
+            p.setPen(QPen(QColor("#ffffff" if hot else COLORS["text"]), 1.6))
+            p.drawLine(QPointF(jx - JOIN_ARM, y0), QPointF(jx + JOIN_ARM, y0))
+            p.drawLine(QPointF(jx, y0 - JOIN_ARM), QPointF(jx, y0 + JOIN_ARM))
+
     # -- hit testing -------------------------------------------------------
 
     def _in_band(self, y: int) -> bool:
@@ -466,6 +491,30 @@ class TokenBar(QWidget):
         lo = self._rects[slot - 1][2] if slot > 0 else self._rects[0][1] - GAP
         hi = self._rects[slot][1] if slot < len(self._rects) else self._rects[-1][2] + GAP
         return (lo + hi) // 2
+
+    def _join_gaps(self) -> list[tuple[int, int]]:
+        """(display slot, x) for every pair of neighbouring main-row chips
+        that can be glued back into one: nothing separates them any more
+        (their delimiter was deleted or dragged down to TEMP)."""
+        if not self.state:
+            return []
+        heads = [h for h, _, _ in self._rects]
+        return [
+            (k, self._seam_x(k))
+            for k in range(1, len(heads))
+            if self.state.can_join(heads[k - 1], heads[k])
+        ]
+
+    def _join_at(self, x: int, y: int) -> tuple[int, int] | None:
+        """(display slot, x) of the join badge under (x, y), or None. The
+        badge straddles the top edge of the two chips it joins."""
+        if self._g is not None:  # no badges while a drag is running
+            return None
+        cy = self._y0()
+        for k, jx in self._join_gaps():
+            if (x - jx) ** 2 + (y - cy) ** 2 <= JOIN_HIT**2:
+                return k, jx
+        return None
 
     def _nearest_slot(self, x: int) -> int:
         """Display gap (0..n) closest to x."""
@@ -572,6 +621,10 @@ class TokenBar(QWidget):
         if self._editor is not None:
             self._finish_edit(True)
             return
+        x, y = int(event.position().x()), int(event.position().y())
+        if (join := self._join_at(x, y)) is not None:
+            self._join(join[0])
+            return
         self._g = self._gesture_at(event)
         self.update()
 
@@ -650,11 +703,16 @@ class TokenBar(QWidget):
 
     def _hover(self, x: int, y: int):
         """Cursor and handle highlight feedback when no drag is running."""
-        h = self._handle_at(x, y)
+        join = self._join_at(x, y)
+        jx = join[1] if join is not None else None
+        h = None if jx is not None else self._handle_at(x, y)
         slot = self._index_of(h)
-        if slot != self._hover_slot:
-            self._hover_slot = slot
+        if slot != self._hover_slot or jx != self._hover_join:
+            self._hover_slot, self._hover_join = slot, jx
             self.update()
+        if jx is not None:
+            self.setCursor(Qt.PointingHandCursor)
+            return
         d = self._hit(x, y)
         if h is not None:
             self.setCursor(Qt.SizeHorCursor)
@@ -667,8 +725,8 @@ class TokenBar(QWidget):
             self.setCursor(Qt.ArrowCursor)
 
     def leaveEvent(self, event):
-        if self._hover_slot is not None:
-            self._hover_slot = None
+        if self._hover_slot is not None or self._hover_join is not None:
+            self._hover_slot = self._hover_join = None
             self.update()
         super().leaveEvent(event)
 
@@ -692,6 +750,18 @@ class TokenBar(QWidget):
                 else self.state.split_chip(g.head)
             )
         self._after_edit(edited)
+
+    def _join(self, slot: int):
+        """Glue the two chips either side of the join badge at display
+        gap `slot` into one chip."""
+        if self.state is None or not 0 < slot < len(self._rects):
+            return
+        left, right = self._rects[slot - 1][0], self._rects[slot][0]
+        self._hover_join = None
+        # the badge goes away with the join, and the chips under it take
+        # the double-click this click may still turn into
+        self._swallow_dclick = True
+        self._after_edit(self.state.join_chips(left, right))
 
     def _drop(self, g: _Gesture, x: int) -> bool:
         """Apply a finished drag. Returns True if the model changed."""

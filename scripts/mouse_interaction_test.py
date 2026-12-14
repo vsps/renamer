@@ -168,6 +168,40 @@ assert es.replay_on("shot_final_v3.png") == "shot_v3.png"
 drag(chip("v2"), bin_pt)
 assert "v2" not in [es.display_text(h) for h in es.chips()], es.render()
 
+# --- 3b. the + badge on the top edge joins chips left with nothing between ---
+es = load("shot_final.png")  # shot _ final . png
+assert bar._join_gaps() == [], "a live delimiter leaves nothing to join"
+to_temp(chip("_"))
+assert es.render() == "shotfinal.png" and temp_texts() == ["_"]
+gaps = bar._join_gaps()
+assert len(gaps) == 1, gaps
+k, jx = gaps[0]
+badge = QPoint(jx, bar._y0())  # straddles the top edge, between the chips
+assert bar._join_at(badge.x(), badge.y()) == (k, jx)
+assert bar._join_at(badge.x(), y()) is None, "the badge sits on the top edge only"
+QTest.mouseClick(bar, L, NOMOD, badge)
+app.processEvents()
+print("after + join:", chips(), es.render(), temp_texts())
+assert chips() == ["shotfinal", ".", "png"], chips()
+assert es.render() == "shotfinal.png" and es.replay_on("plate_final.png") == "platefinal.png"
+assert bar._join_gaps() == [], "one chip left: nothing more to join"
+# alt-click splits it back; the delimiter it swallowed stays out of the name
+QTest.mouseClick(bar, L, Qt.AltModifier, chip("shotfinal"))
+app.processEvents()
+assert chips() == ["shot", "_", "final", ".", "png"], chips()
+assert es.render() == "shotfinal.png"
+
+# a delimiter binned for good leaves the + behind too
+es = load("my_file_v2.png")
+drag(chip("_"), bar._bin_rect().center())
+assert es.render() == "myfile_v2.png"
+k, jx = bar._join_gaps()[0]
+QTest.mouseClick(bar, L, NOMOD, QPoint(jx, bar._y0()))
+app.processEvents()
+print("after bin + join:", chips(), es.render())
+assert chips() == ["myfile", "_", "v2", ".", "png"], chips()
+assert es.render() == "myfile_v2.png"
+
 # --- 4. the handle left of a number chip stretches zero-padding ---------------
 es = load("shot_7.png")  # shot _ 7 . png
 k = bar.state.chips().index(head("7"))

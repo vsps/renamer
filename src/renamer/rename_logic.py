@@ -32,6 +32,8 @@ Delimiter rules
     moved or merged, only retyped
   - a delimiter inside a word chip (merged, or typed) stays part of it
     until split_at breaks the chip there
+  - two chips left with nothing between them (a delimiter deleted or
+    dragged to TEMP) can be glued back into one chip: join_chips
 """
 from __future__ import annotations
 
@@ -133,6 +135,10 @@ class EditState:
         return [t.text for t in auto_tokenize(self.source_name)]
 
     def _token_piece(self, tok: EditableToken, texts: list[str]) -> str:
+        if tok.deleted and tok.glued:
+            # a chip that's out of the name contributes nothing, even when
+            # a join has swallowed it into a live neighbouring chip
+            return ""
         if tok.is_synthetic:
             return tok.extra
         raw = texts[tok.origin_index]
@@ -302,6 +308,38 @@ class EditState:
             return False
         target = absorb[1] if len(absorb) > 1 else sep_head
         self.set_chip_extent(prev, self.members(target)[-1])
+        return True
+
+    def can_join(self, left: int, right: int) -> bool:
+        """True if `left` and `right` display next to each other with
+        nothing left between them in the name: their delimiter was
+        deleted or dragged to TEMP, so gluing them is lossless."""
+        live = self.live_chips()
+        if left not in live or right not in live:
+            return False
+        k = live.index(left)
+        if k + 1 >= len(live) or live[k + 1] != right:
+            return False
+        if self.chip_kind(left) == "sep" or self.chip_kind(right) == "sep":
+            return False
+        lo = self.members(left)[-1] + 1
+        if right < lo:
+            return False
+        # whatever sits positionally between them must be out of the name
+        if not all(self.tokens[h].deleted for h in self.chips() if lo <= h < right):
+            return False
+        return self._can_own(left) and self._can_join(right)
+
+    def join_chips(self, left: int, right: int) -> bool:
+        """Glue two adjacent chips into one (`my` `file` -> `myfile`).
+        Chips parked between them (their delimiter, dragged to TEMP) get
+        swallowed whole, so none of their characters come back.
+        Returns True if anything changed."""
+        if not self.can_join(left, right):
+            return False
+        for p in range(self.members(left)[-1] + 1, right):
+            self.tokens[p].deleted = True
+        self.set_chip_extent(left, self.members(right)[-1])
         return True
 
     def toggle_sep(self, head: int) -> bool:

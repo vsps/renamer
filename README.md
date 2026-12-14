@@ -41,6 +41,10 @@ sequence.
    - **alt-click a delimiter** to glue it and its two neighbours into
      one chip (`my` `_` `file` -> `my_file`, e.g. when an `_` is really
      part of the name); **alt-click a merged chip** to split it
+   - when two chips are left with nothing between them (their delimiter
+     was clicked away, binned or dragged to TEMP) a **+ badge appears on
+     their top edge**: click it to join them into one chip
+     (`shot` `010` -> `shot010`)
    - a delimiter that's part of a word chip (merged, or typed into it)
      shows as a square, slightly desaturated **stripe**;
      **double-click the stripe** to split the chip there
@@ -127,7 +131,7 @@ end to end after UI changes:
 - `scripts/mouse_interaction_test.py`: drives `TokenBar`'s actual
   mouse handlers with `QTest` synthetic events (plain drag, pad drag,
   alt-click merge, stripe split, delimiter drag, delimiter collapse, double-click edit,
-  anchored rearrange) -- this is the
+  the + join badge, anchored rearrange) -- this is the
   one that actually proves the drag mechanics work, not just the model.
 - `scripts/readme_screenshot.py`: regenerates `docs/screenshot.png`.
 

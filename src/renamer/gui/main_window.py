@@ -101,7 +101,8 @@ class RenamerWindow(QWidget):
         sample_row.addWidget(self._section_label(
             "Sample  (drag chips to rearrange or down to TEMP to leave them out, delimiters "
             "anywhere incl. between letters, drag a number's handle to zero-pad, click a "
-            "delimiter to merge/skip it, double-click to edit/add/split (#### = counter))"
+            "delimiter to merge/skip it, click the + between chips to join them, "
+            "double-click to edit/add/split (#### = counter))"
         ))
         sample_row.addStretch(1)
         self.reset_btn = QPushButton("RESET")

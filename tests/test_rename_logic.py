@@ -510,6 +510,59 @@ def test_discard_a_merged_chip():
     assert es.replay_on("my_file_v3.txt") == "_v3.txt"
 
 
+# -- joining chips that lost their delimiter -----------------------------------------------
+
+def test_join_chips_after_a_delimiter_is_dragged_to_temp():
+    es = EditState.from_name("shot_010.png")  # shot _ 010 . png
+    es.toggle_deleted(1)  # the "_" parked in TEMP
+    live = es.live_chips()
+    assert es.can_join(live[0], live[1])  # shot | 010
+    assert es.join_chips(live[0], live[1])
+    assert [es.display_text(h) for h in es.chips()] == ["shot010", ".", "png"]
+    assert es.render() == "shot010.png"  # the parked "_" stays out of the name
+    assert es.replay_on("plate_011.png") == "plate011.png"
+
+
+def test_join_a_chip_that_was_binned():
+    es = EditState.from_name("my_file_v2.png")  # my _ file _ v2 . png
+    es.discard(1)  # the first "_"
+    assert es.render() == "myfile_v2.png"
+    assert es.can_join(0, 1)
+    assert es.join_chips(0, 1)
+    assert [es.display_text(h) for h in es.chips()] == ["myfile", "_", "v2", ".", "png"]
+    assert es.render() == "myfile_v2.png"
+
+
+def test_join_is_undoable_with_alt_click():
+    es = EditState.from_name("shot_final.png")
+    es.toggle_deleted(1)
+    assert es.join_chips(0, 2)
+    assert es.render() == "shotfinal.png"
+    es.split_chip(0)
+    assert [es.display_text(h) for h in es.chips()] == ["shot", "_", "final", ".", "png"]
+    assert es.tokens[1].deleted  # back in TEMP, still out of the name
+    assert es.render() == "shotfinal.png"
+
+
+def test_no_join_across_a_live_delimiter():
+    es = EditState.from_name("shot_final.png")
+    assert not es.can_join(0, 2)  # the "_" is still in the name
+    assert not es.join_chips(0, 2)
+
+
+def test_join_needs_two_words_and_a_joinable_right_hand_chip():
+    es = EditState.from_name("a_b.png")
+    es.toggle_deleted(1)
+    assert not es.can_join(1, 2)  # the parked "_" itself isn't a word
+    assert not es.can_join(2, 1)  # nor in the other direction
+    two = EditState.from_name("a_b.png")
+    assert not two.can_join(0, 1)  # a delimiter chip is no join partner
+    edited = EditState.from_name("a_b.png")
+    edited.set_text(0, "zz")  # typed-over chips don't absorb
+    edited.toggle_deleted(1)
+    assert not edited.can_join(0, 2)
+
+
 # -- main row (live chips) -------------------------------------------------------------------
 
 def test_live_chips_skip_parked_ones():
